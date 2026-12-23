@@ -6,11 +6,12 @@
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
-go mod tidy
-goimports -w .
-golangci-lint run --max-same-issues 0 --max-issues-per-linter 0
-
 ROOT=$(git rev-parse --show-toplevel)
+
+go mod tidy
+go tool goimports -w .
+# golangci-lint is pinned in its own module so that its many dependencies stay out of the main go.mod
+go tool -modfile="$ROOT"/tools/golangci-lint/go.mod golangci-lint run --max-same-issues 0 --max-issues-per-linter 0
 
 export SHOULD_TEST_NETWORK=1
 export LOCAL_FRAME_DIFFS=1

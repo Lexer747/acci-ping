@@ -1,12 +1,13 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2024-2025 Lexer747
+// Copyright 2024-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
 package data
 
 import (
+	"fmt"
 	"io"
 
 	"github.com/Lexer747/acci-ping/utils/errors"
@@ -96,8 +97,25 @@ func (d *Data) FromCompact(input []byte) (int, error) {
 		d.migrate()
 		return i, nil
 	default:
-		panic("exhaustive:enforce")
+		// This byte came from a file so it can be any value, notably newer versions of acci-ping may have
+		// written a format this binary doesn't know about.
+		return i, &UnsupportedVersionError{Version: byte(d.PingsMeta)}
 	}
+}
+
+type UnsupportedVersionError struct {
+	Version byte
+}
+
+func (e *UnsupportedVersionError) Error() string {
+	if version(e.Version) > currentDataVersion {
+		return fmt.Sprintf(
+			"file format version %d is newer than the latest supported version %d, please upgrade acci-ping to read this file",
+			e.Version,
+			currentDataVersion,
+		)
+	}
+	return fmt.Sprintf("invalid file format version %d, the file may be corrupt", e.Version)
 }
 
 func (d *Data) byteLen() int {

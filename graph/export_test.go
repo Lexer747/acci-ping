@@ -9,6 +9,7 @@ package graph
 import (
 	"strings"
 
+	"github.com/Lexer747/acci-ping/graph/data"
 	"github.com/Lexer747/acci-ping/ping"
 	"github.com/Lexer747/acci-ping/terminal"
 	"github.com/Lexer747/acci-ping/utils/bytes"
@@ -36,6 +37,13 @@ func (g *Graph) ComputeFrame() string {
 
 func (g *Graph) Size() int64 {
 	return g.data.TotalCount()
+}
+
+// MakeTitle draws only the title for some given rates.
+func MakeTitle(size terminal.Size, stats *data.Stats, url string, rates data.Rates) string {
+	b := bytes.NewConcurrentBuf()
+	makeTitle(b, size, stats, url, rates)
+	return string(b.Bytes())
 }
 
 type XAxisSpanBounds struct {

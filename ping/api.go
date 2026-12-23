@@ -22,15 +22,15 @@ import (
 )
 
 type Ping struct {
-	echoType      icmp.Type
-	echoReply     icmp.Type
-	connect       *icmp.PacketConn
-	addresses     *queryCache
-	currentURL    string
-	addrType      addressType
-	timeout       time.Duration
-	ratelimitTime time.Duration
-	id            uint16
+	echoType   icmp.Type
+	echoReply  icmp.Type
+	connect    *icmp.PacketConn
+	addresses  *queryCache
+	rate       *rate
+	currentURL string
+	addrType   addressType
+	timeout    time.Duration
+	id         uint16
 }
 
 // NewPing constructs a new Ping client which can perform accurate ping measurements. Either with
@@ -163,7 +163,9 @@ func (p *Ping) CreateFlexibleChannel(
 		return nil, nil, err
 	}
 
-	initialRateLimit := p.buildRateLimiting(initialRate)
+	p.timeout = ReplyTimeout
+	p.rate = newRate(initialRate)
+	initialRateLimit := p.rate.ticker()
 
 	dnsTimeout, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
@@ -190,6 +192,11 @@ type PingResults struct {
 	Data PingDataPoint
 	// IP is the address which this ping result was achieved from.
 	IP net.IP
+	// Period is the target time between pings when this ping was sent, 0 is as fast as possible. Only
+	// meaningful if [RateEvent] isn't [RateUnknown].
+	Period time.Duration
+	// RateEvent is how the [Period] compares to the previous ping.
+	RateEvent RateEvent
 }
 
 type PingDataPoint struct {

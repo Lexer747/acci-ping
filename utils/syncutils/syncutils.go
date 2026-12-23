@@ -20,24 +20,24 @@ import "sync"
 //
 //	// normally dangerous lock free interface now hands out a this proof instead of void.
 //	func (foo *Bar) Lock() LockFree {
-//		foo.m.Lock()
-//		return syncutils.New[myPackageLock](foo.m)
+//	    foo.m.Lock()
+//	    return syncutils.New[myPackageLock](foo.m)
 //	}
 //	func (foo *Bar) Unlock(proof LockFree) { foo.m.Unlock() }
 //	// The safe version for use when perf isn't a concern
 //	func (foo *Bar) SafeAlgo() {
-//		foo.m.Lock()
-//		defer foo.m.Unlock()
-//		foo.hardAlgo()
+//	    foo.m.Lock()
+//	    defer foo.m.Unlock()
+//	    foo.hardAlgo()
 //	}
 //	// Normally a flight risk as someone could call this without the lock, but since they
-//	// have to pass proof we can verify if it's lock (and handle that accordingly)
+//	// have to pass proof we can verify if it's locked (and handle that accordingly)
 //	func (foo *Bar) LockFreeHardAlgo(proof LockFree) {
-//		if proof.IsMine(foo.M) {
-//			foo.hardAlgo()
-//			return
-//		}
-//		panic("wrong proof of locking!")
+//	    if proof.IsMine(foo.M) {
+//	        foo.hardAlgo()
+//	        return
+//	    }
+//	    panic("wrong proof of locking!")
 //	}
 type LockGuard[T any] struct {
 	l sync.Locker

@@ -88,7 +88,14 @@ func (g *Graph) computeFrame(cfg computeFrameConfig) func(io.Writer) error {
 	if cfg.followLatestSpan {
 		yStats = x.spans[0].pingStats
 	}
-	y := computeYAxis(g.drawingBuffer.Get(draw.YAxisIndex), s, yStats, g.data.LockFreeURL(lg), cfg.yAxisScale)
+	y := computeYAxis(
+		g.drawingBuffer.Get(draw.YAxisIndex),
+		s,
+		yStats,
+		g.data.LockFreeURL(lg),
+		g.data.LockFreeRates(lg),
+		cfg.yAxisScale,
+	)
 	computeFrame(
 		g,
 		g.drawingBuffer.Get(draw.GradientIndex),
@@ -313,17 +320,19 @@ func shouldGradient(runs *data.Runs) bool {
 	return runs.GoodPackets.Longest > 2
 }
 
-func makeTitle(toWriteTo *bytes.ConcurrentBuf, size terminal.Size, stats *data.Stats, url string) {
+func makeTitle(toWriteTo *bytes.ConcurrentBuf, size terminal.Size, stats *data.Stats, url string, rates data.Rates) {
 	const yAxisTitle = "Ping "
 	sizeStr := size.String()
 	titleBegin := themes.Emphasis(url)
 	titleEnd := themes.Positive(sizeStr)
 	remaining := size.Width - len(yAxisTitle) - len(url) - len(sizeStr)
+	rateStr := titleRate(rates)
+	remaining -= len(rateStr)
 	statsStr := stats.PickString(remaining)
 	if len(statsStr) > 0 {
 		statsStr = " [" + themes.Primary(statsStr) + "] "
 	}
-	title := titleBegin + statsStr + titleEnd
+	title := titleBegin + themes.Highlight(rateStr) + statsStr + titleEnd
 	titleIndent := (size.Width / 2) - (len(title) / 2)
 	toWriteTo.WriteString(
 		ansi.Home + themes.TitleHighlight(yAxisTitle) + ansi.CursorForward(titleIndent) + title,
@@ -331,6 +340,18 @@ func makeTitle(toWriteTo *bytes.ConcurrentBuf, size terminal.Size, stats *data.S
 	if drawingDebug {
 		toWriteTo.WriteString(ansi.CursorPosition(1, size.Width-1) + themes.DarkNegative(typography.LightBlock))
 	}
+}
+
+// titleRate describes the current ping rate, empty if it isn't known (e.g. drawing a file).
+func titleRate(rates data.Rates) string {
+	if len(rates) == 0 {
+		return ""
+	}
+	period := rates[len(rates)-1].Period
+	if period == 0 {
+		return " no limit"
+	}
+	return " every " + period.String()
 }
 
 // withoutGUI knows how to composite the parts of a frame and the spinner, returning a lambda which will draw

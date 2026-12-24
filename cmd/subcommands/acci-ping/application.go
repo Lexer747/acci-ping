@@ -287,8 +287,13 @@ func (app *Application) makeErrorGenerator() {
 		crash.Go(func() { app.errorChannel <- errors.New("Test Error") })
 		return nil
 	})
+	app.addListener('p', func(r rune) error {
+		crash.Go(func() { panic("Test Panic") })
+		return nil
+	})
 	helpCopy = append(helpCopy,
 		gui.Typography{ToPrint: "Press " + themes.Positive("e") + " to generate a test error.", TextLen: 6 + 1 + 26, Alignment: gui.Left},
+		gui.Typography{ToPrint: "Press " + themes.Negative("p") + " to generate a test panic.", TextLen: 6 + 1 + 26, Alignment: gui.Left},
 	)
 }
 

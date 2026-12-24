@@ -56,7 +56,8 @@ func GetFlags(info *application.BuildInfo) *Config {
 			"sets the speed at which the program will try to get new ping results, 0 represents no limit.\n"+
 				"Negative values are an error."),
 		testErrorListener: tf.Bool("debug-error-creator", false,
-			"binds the ["+ansi.Blue("e")+"] key to create errors for GUI verification"),
+			"binds the ["+ansi.Blue("e")+"] key to create errors for GUI verification,\n"+
+				"and the ["+ansi.Blue("p")+"] key to panic for verifying the terminal is restored"),
 		url: tf.String("url", "www.google.com", "the url to target for ping testing", tabflags.AutoComplete{}),
 		theme: tf.String("theme", "", "the colour theme (either a path or builtin theme name) to use for the program,\n"+
 			"if empty this will try to get the background colour of the terminal and pick the\n"+

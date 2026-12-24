@@ -18,6 +18,7 @@ import (
 
 	"github.com/Lexer747/acci-ping/utils/check"
 	"github.com/Lexer747/acci-ping/utils/errors"
+	"github.com/Lexer747/acci-ping/utils/sliceutils"
 )
 
 // queryCache provides an interface for Ping to consume in which we respect the wishes of the servers we are
@@ -76,34 +77,26 @@ func (q *queryCache) reset() {
 	q.index = 0
 }
 
+// socketedLockFree narrows the cache to only the addresses which can be reached by the socket type we're
+// listening with. The caller must have picked [addrType] based on [queryCache.ipsLockFree], see
+// [Ping.startListening], so at least one address will always remain.
 func (q *queryCache) socketedLockFree(addrType addressType) {
 	check.Check(addrType != _UNRESOLVED, "cannot socket query cache to _UNRESOLVED")
 
 	results := make([]queryCacheItem, 0, len(q.store))
 	for _, item := range q.store {
-		switch addrType {
-		case _IP4, _UDP4:
-			if isIpv4(item.addr.ip) {
-				results = append(results, queryCacheItem{addr: New(addrType, item.addr.ip)})
-			}
-		case _IP6, _UDP6:
-			if isIpv6(item.addr.ip) {
-				results = append(results, queryCacheItem{addr: New(addrType, item.addr.ip)})
-			}
-		case _UNRESOLVED:
-			// already handled above
-		default:
-			panic("unknown socket type (exhaustive:enforce)")
+		if addrType.supports(item.addr.ip) {
+			results = append(results, queryCacheItem{addr: New(addrType, item.addr.ip)})
 		}
 	}
-	// What I mean by this is that currently [Ping.evalListeningOptions] is greedy and just picks the first
-	// network type which it can succeeded at listening too, instead it should be informed by what IPs are
-	// returned. E.g. we can listen to [_UDP4] and [_UDP6], since the listen succeeds we pick [_UDP4], if the
-	// DNSQuery resolves to an IPv6 address which are pigeon holed to an incorrect configuration due to this
-	// panic here:
-	check.Check(len(results) > 0, "TODO evalListeningOptions should work with socketed"+
-		"\nMore accurately determining what network configuration we operate under")
+	check.Check(len(results) > 0, "listening socket type doesn't support any of the resolved addresses")
+	// reset the index, the length may have changed
+	q.reset()
 	q.store = results
+}
+
+func (q *queryCache) ipsLockFree() []net.IP {
+	return sliceutils.Map(q.store, func(item queryCacheItem) net.IP { return item.addr.ip })
 }
 
 func (q *queryCache) getLockFree() (*addr, bool) {
@@ -141,7 +134,8 @@ type queryCacheItem struct {
 
 func (qci queryCacheItem) String() string {
 	var b strings.Builder
-	b.WriteString("[" + qci.addr.String())
+	b.WriteString("[")
+	b.WriteString(qci.addr.String())
 	if qci.stale {
 		b.WriteString(", stale")
 	} else {
@@ -156,7 +150,9 @@ func (qci queryCacheItem) String() string {
 // consider that address too un-reliable, services may rotate their addresses in which case this cache will
 // clear itself of these now defunct addresses. If maxDrops is 0, then only a single dropped packet will mean
 // the address is considered stale.
-func (q *queryCache) _DNSQuery(ctx context.Context, url string, addrType addressType) error {
+//
+// The addresses are [_UNRESOLVED] until [queryCache.socketedLockFree] is called.
+func (q *queryCache) _DNSQuery(ctx context.Context, url string) error {
 	resolver := &net.Resolver{}
 	// This doesn't need a lock because it should only be called by things already holding the lock
 	ips, err := resolver.LookupIP(ctx, "ip", url)
@@ -167,27 +163,11 @@ func (q *queryCache) _DNSQuery(ctx context.Context, url string, addrType address
 		return errors.Errorf("Couldn't resolve %q to any address. Network down? (DNS failure)", url)
 	}
 
-	// Only use IPs which are of the socket type we're actually operating under. If unresolved we forward all IPs as successful.
-	results := make([]queryCacheItem, 0, len(ips))
-	for _, ip := range ips {
-		switch addrType {
-		case _IP4, _UDP4:
-			if isIpv4(ip) {
-				results = append(results, queryCacheItem{addr: New(addrType, ip)})
-			}
-		case _IP6, _UDP6:
-			if isIpv6(ip) {
-				results = append(results, queryCacheItem{addr: New(addrType, ip)})
-			}
-		case _UNRESOLVED:
-			results = append(results, queryCacheItem{addr: New(addrType, ip)})
-		default:
-			panic("unknown socket type (exhaustive:enforce)")
-		}
-	}
-	if len(results) == 0 {
-		return errors.Errorf("Couldn't resolve %q to a valid IP address (DNS failure)", url)
-	}
+	// We forward all IPs, which of these are usable is only known once we have a socket, see
+	// [queryCache.socketedLockFree].
+	results := sliceutils.Map(ips, func(ip net.IP) queryCacheItem {
+		return queryCacheItem{addr: New(_UNRESOLVED, ip)}
+	})
 	// reset the index, the length has changed
 	q.reset()
 	q.store = results
@@ -227,7 +207,7 @@ HARD_RETRY:
 		// https://github.com/golang/go/issues/36848
 		dnsTimeout, cancel := context.WithTimeoutCause(ctx, timeoutErr.Duration, timeoutErr)
 		defer cancel()
-		err = p.addresses._DNSQuery(dnsTimeout, url, _UNRESOLVED)
+		err = p.addresses._DNSQuery(dnsTimeout, url)
 		if err != nil {
 			client <- p.rate.addTo(packetLoss(nil, timestamp, DNSFailure))
 			if rateLimit != nil {
@@ -252,7 +232,7 @@ HARD_RETRY:
 	// client issue.
 	closer()
 	for {
-		newCloser, err = p.startListening(url)
+		newCloser, err = p.startListening(url, p.addresses.ipsLockFree())
 		if err == nil {
 			p.addresses.socketedLockFree(p.addrType)
 			break
@@ -260,10 +240,18 @@ HARD_RETRY:
 		// Now is a sane point in the function to determine if the parent wants us to stop spinning our
 		// hamster wheel trying to find a packet. Overly checking this value is wasteful and unhelpful, we
 		// expect the ratelimited loop to do that the majority of the time.
-		err := ctx.Err()
-		if err != nil {
+		if ctx.Err() != nil {
 			return nil, nil
 		}
+		// Report the failure and respect the rate limit, otherwise a host which can never listen for these
+		// addresses (e.g. IPv6 is disabled) would silently spin on DNS queries.
+		result := packetLoss(nil, timestamp, DNSFailure)
+		result.InternalErr = err
+		client <- p.rate.addTo(result)
+		if rateLimit != nil {
+			<-rateLimit.C
+		}
+		timestamp = time.Now()
 		goto HARD_RETRY
 	}
 

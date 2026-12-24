@@ -25,6 +25,7 @@ import (
 	"github.com/Lexer747/acci-ping/utils/bytes"
 	"github.com/Lexer747/acci-ping/utils/errors"
 	"github.com/Lexer747/acci-ping/utils/numeric"
+	"github.com/Lexer747/acci-ping/utils/timing"
 )
 
 type computeFrameConfig struct {
@@ -73,6 +74,12 @@ func (g *Graph) computeFrame(cfg computeFrameConfig) func(io.Writer) error {
 
 	g.drawingBuffer.Reset(draw.GraphIndexes...)
 
+	var stages *timing.Stages
+	if g.lastFrame.PacketCount == 0 {
+		// Only the first frame is worth logging, it's the one the user has to wait for.
+		stages = timing.Start()
+	}
+
 	header := g.data.LockFreeHeader(lg)
 	iter := g.data.LockFreeIter(lg, cfg.followLatestSpan)
 	x := computeXAxis(
@@ -96,6 +103,7 @@ func (g *Graph) computeFrame(cfg computeFrameConfig) func(io.Writer) error {
 		g.data.LockFreeRates(lg),
 		cfg.yAxisScale,
 	)
+	stages.Done("axes")
 	computeFrame(
 		g,
 		g.drawingBuffer.Get(draw.GradientIndex),
@@ -105,7 +113,9 @@ func (g *Graph) computeFrame(cfg computeFrameConfig) func(io.Writer) error {
 		iter,
 		g.data.LockFreeRuns(lg),
 		x, y, s,
+		stages,
 	)
+	stages.Log("first frame", "pings", iter.Total, "spans", len(x.spans), "size", s)
 	g.drawingBuffer.Get(draw.SpinnerIndex).WriteString(spinnerValue)
 	// Everything we need is now cached we can unlock a bit early while we tidy up for the next frame
 	paintFrame := withGUI(g.drawingBuffer)
@@ -184,6 +194,7 @@ func computeFrame(
 	xAxis drawingXAxis,
 	yAxis drawingYAxis,
 	s terminal.Size,
+	stages *timing.Stages,
 ) {
 	if iter.Total < 1 {
 		return
@@ -227,12 +238,15 @@ func computeFrame(
 		)
 		window.addPoint(p, span.pingStats, yAxis.stats, span.width, x, y, centreX)
 	}
+	stages.Done("points")
 	if shouldGradient(runs) {
 		drawGradients(g, window, iter, xAxis, yAxis, s)
 	}
+	stages.Done("gradients")
 	window.draw(toWriteTo, toWriteGradientTo, toWriteDroppedTo)
 	toWriteKeyTo.WriteString(ansi.CursorPosition(s.Height-1, yAxis.labelSize+1))
 	window.getKey(toWriteKeyTo)
+	stages.Done("output")
 }
 
 func drawGradients(g *Graph, dw *drawWindow, iter *graphdata.Iter, xAxis drawingXAxis, yAxis drawingYAxis, s terminal.Size) {

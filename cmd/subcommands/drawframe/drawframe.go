@@ -28,6 +28,7 @@ import (
 	"github.com/Lexer747/acci-ping/utils/errors"
 	"github.com/Lexer747/acci-ping/utils/exit"
 	"github.com/Lexer747/acci-ping/utils/flags"
+	"github.com/Lexer747/acci-ping/utils/timing"
 )
 
 // promptLines is how many lines are left free below the frame, so that when the shell prints its prompt the
@@ -131,18 +132,22 @@ func run(term *terminal.Terminal, path string, profiling, logScale, debugFollow,
 }
 
 func do(path string, term *terminal.Terminal, profiling, logScale, debugFollow, debugStrict bool) {
+	startup := timing.Start()
 	d, f, err := files.LoadFile(path)
 	exit.OnErrorMsg(err, "Couldn't open and read file, failed with")
 	f.Close()
 	if err != nil {
 		panic(err.Error())
 	}
+	startup.Done("loadFile")
 
 	scale := graph.Linear
 	if logScale {
 		scale = graph.Logarithmic
 	}
 	g := makeGraph(term, debugFollow, scale, debugStrict, d)
+	startup.Done("newGraph")
+	startup.Log("startup", "file", path)
 
 	// The frame is shorter than the terminal, without this clearing the screen would erase the last few lines
 	// of whatever came before it, instead of scrolling them. The extra line is because drawing a frame leaves

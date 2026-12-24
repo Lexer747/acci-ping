@@ -22,6 +22,7 @@ import (
 	"github.com/Lexer747/acci-ping/terminal"
 	"github.com/Lexer747/acci-ping/utils/atomic"
 	"github.com/Lexer747/acci-ping/utils/check"
+	"github.com/Lexer747/acci-ping/utils/crash"
 )
 
 type Graph struct {
@@ -109,7 +110,7 @@ func NewGraph(ctx context.Context, cfg GraphConfiguration) *Graph {
 	}
 	if ctx != nil {
 		// A nil context is valid: It means that no new data is expected and the input channel isn't active
-		go g.sink(ctx)
+		crash.Go(func() { g.sink(ctx) })
 	}
 	return g
 }
@@ -176,7 +177,7 @@ func (g *Graph) Run(
 		}
 	}
 	if g.controlChannel != nil {
-		go g.handleControl(ctx)
+		crash.Go(func() { g.handleControl(ctx) })
 	}
 	return graph, cleanup, terminalUpdates, err
 }

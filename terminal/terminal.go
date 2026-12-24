@@ -20,6 +20,7 @@ import (
 	"github.com/Lexer747/acci-ping/utils"
 	"github.com/Lexer747/acci-ping/utils/atomic"
 	"github.com/Lexer747/acci-ping/utils/bytes"
+	"github.com/Lexer747/acci-ping/utils/crash"
 	"github.com/Lexer747/acci-ping/utils/errors"
 
 	"golang.org/x/term"
@@ -271,7 +272,14 @@ func (t *Terminal) StartRaw(
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to set terminal to raw mode")
 		}
-		restore = func() { _ = term.Restore(t.stdinFd, oldState) }
+		unsubscribe := crash.OnPanic(func() {
+			t.Print(ansi.ShowCursor)
+			_ = term.Restore(t.stdinFd, oldState)
+		})
+		restore = func() {
+			_ = term.Restore(t.stdinFd, oldState)
+			unsubscribe()
+		}
 	}
 	ctrlCAction := func(rune) error {
 		t.Print(ansi.ShowCursor)
@@ -293,7 +301,7 @@ func (t *Terminal) StartRaw(
 		t.fallbacks = fallbacks
 	}
 	t.Print(ansi.HideCursor)
-	go t.beingListening(ctx)
+	crash.Go(func() { t.beingListening(ctx) })
 	return t.cleanup, nil
 }
 
@@ -373,12 +381,12 @@ func (t *Terminal) beingListening(ctx context.Context) {
 	listenChannel := make(chan listenResult, 20)
 	processingChannel := make(chan struct{})
 	// Create a go-routine which continuously reads from stdin
-	go func() {
+	crash.Go(func() {
 		defer t.cleanup()
 		// This is blocking hence why the go-routine wrapper exists, we still only free ourself when
 		// the outer context is done which is racey.
 		t.listen(ctx, listenChannel, processingChannel, buffer)
-	}()
+	})
 
 	defer t.cleanup()
 	for {

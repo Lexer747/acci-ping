@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Lexer747/acci-ping/utils/bytes"
+	"github.com/Lexer747/acci-ping/utils/crash"
 	"github.com/Lexer747/acci-ping/utils/errors"
 	"github.com/Lexer747/acci-ping/utils/sliceutils"
 	"golang.org/x/net/icmp"
@@ -81,7 +82,7 @@ func (p *Ping) startChannel(
 			}
 		}
 	}
-	go run()
+	crash.Go(run)
 }
 
 func internalErr(IP net.IP, Timestamp time.Time, err error) PingResults {

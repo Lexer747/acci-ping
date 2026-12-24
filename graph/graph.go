@@ -124,7 +124,8 @@ func NewGraph(ctx context.Context, cfg GraphConfiguration) *Graph {
 //
 // Returns
 //   - The graph main function
-//   - the defer function which will restore the terminal to the correct state
+//   - the defer function which will restore the terminal to the correct state, it must only be called after
+//     the main function returns, otherwise a frame could be drawn over the user's main screen
 //   - a channel containing all the terminal size updates
 //   - an error if creating any of the above failed.
 func (g *Graph) Run(
@@ -156,7 +157,11 @@ func (g *Graph) Run(
 				if newSize := g.Term.GetSize(); size != newSize {
 					slog.Info("sending size update", "old", size, "new", newSize)
 					size = newSize
-					terminalUpdates <- size
+					select {
+					case terminalUpdates <- size:
+					case <-ctx.Done(): // the receivers may have already stopped
+						return context.Cause(ctx)
+					}
 				}
 				// Lock the presentation layer (this ensures we don't get GUI tearing - as in one component
 				// has data from last frame and another component has data from this frame), compute a new
@@ -193,18 +198,22 @@ func (g *Graph) OneFrame() error {
 		return err
 	}
 	p := g.presentation.Get()
-	toWrite := g.computeFrame(computeFrameConfig{
+	g.computeFrame(computeFrameConfig{
 		followLatestSpan: p.Following,
 		drawSpinner:      false,
 		yAxisScale:       p.YAxisScale,
 	})
-	return toWrite(g.Term)
+	return g.Term.Print(g.LastFrame())
 }
 
-// LastFrame will return the last graphical frame printed to the terminal.
+// LastFrame will return the last graphical frame printed to the terminal, or nothing if there hasn't been one.
+// It doesn't clear the screen, the caller should use [terminal.Terminal.ClearScreen] before printing it.
 func (g *Graph) LastFrame() string {
 	g.frameMutex.Lock()
 	defer g.frameMutex.Unlock()
+	if g.lastFrame.framePainterNoGui == nil {
+		return ""
+	}
 	var b strings.Builder
 	err := g.lastFrame.framePainterNoGui(&b)
 	check.NoErr(err, "While painting frame to string buffer")

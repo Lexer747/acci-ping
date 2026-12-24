@@ -9,6 +9,7 @@ package terminal_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +29,38 @@ func TestTerminalWrite(t *testing.T) {
 	assert.NilError(t, err)
 	const hello = "Hello world"
 	term.Print(hello)
-	assert.Equal(t, ansi.HideCursor+hello, stdout.ReadString(t))
+	assert.Equal(t, ansi.EnterAlternateScreen+ansi.HideCursor+hello, stdout.ReadString(t))
+}
+
+// TestTerminalAlternateScreen ensures that ctrl-c alone doesn't leave the alternate screen (since something may
+// still be drawing) and that only the first cleanup writes anything.
+func TestTerminalAlternateScreen(t *testing.T) {
+	t.Parallel()
+	stdin, stdout, term, _, err := th.NewTestTerminal()
+	assert.NilError(t, err)
+	ctx, cancelFunc := context.WithCancelCause(t.Context())
+	defer cancelFunc(nil)
+	cleanup, err := term.StartRaw(ctx, cancelFunc, nil, nil)
+	assert.NilError(t, err)
+	assert.Equal(t, ansi.EnterAlternateScreen+ansi.HideCursor, stdout.ReadString(t))
+
+	assert.NilError(t, term.ClearScreen(terminal.MoveHome))
+	assert.Equal(t, ansi.Clear+ansi.Home, stdout.ReadString(t))
+
+	stdin.WriteCtrlC(t)
+	<-ctx.Done()
+	assert.ErrorIs(t, context.Cause(ctx), terminal.UserCancelled)
+	term.Print("still drawing")
+	assert.Equal(t, "still drawing", stdout.ReadString(t))
+
+	cleanup()
+	cleanup()
+	term.Print("summary")
+	assert.Equal(t, ansi.ExitAlternateScreen+ansi.ShowCursor+"summary", stdout.ReadString(t))
+
+	// Back on the main screen, clearing must preserve the history by scrolling.
+	assert.NilError(t, term.ClearScreen(terminal.MoveHome))
+	assert.Equal(t, ansi.EraseInDisplay(ansi.CursorToScreenEnd)+strings.Repeat("\n", 5)+ansi.Home, stdout.ReadString(t))
 }
 
 func TestTerminalReading(t *testing.T) {

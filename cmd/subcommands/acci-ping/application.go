@@ -101,7 +101,6 @@ func (app *Application) Run(
 	)
 	app.startup.Done("newGraph")
 	app.startup.Log("startup", "file", *app.config.filePath)
-	_ = app.g.Term.ClearScreen(terminal.UpdateSizeAndMoveHome)
 
 	if *app.config.testErrorListener {
 		app.makeErrorGenerator()
@@ -114,6 +113,11 @@ func (app *Application) Run(
 	defer close(guiSpeedChange)
 	// Very high FPS is good for responsiveness in the UI (since it's locked) and re-drawing on a re-size.
 	graph, cleanup, terminalSizeUpdates, err := app.g.Run(ctx, cancelFunc, app.listeners(), app.fallbacks)
+	exit.OnError(err)
+	// Leaves the alternate screen, which must only happen after the graph has stopped drawing. Background
+	// go-routines are covered by the terminal's own [crash.OnPanic] subscriber.
+	defer cleanup()
+	_ = app.term.ClearScreen(terminal.UpdateSizeAndMoveHome)
 	terminalUpdates := channels.FanInFanOut(ctx, terminalSizeUpdates, 0, 4)
 
 	if fileData != nil {
@@ -133,12 +137,6 @@ func (app *Application) Run(
 	crash.Go(func() {
 		app.showSpeedChanges(ctx, guiSpeedChange, terminalUpdates[3])
 	})
-	// Background go-routines are covered by the terminal's own [crash.OnPanic] subscriber.
-	defer func() {
-		_ = app.term.ClearScreen(terminal.UpdateSize)
-		cleanup()
-	}()
-	exit.OnError(err)
 	return graph()
 }
 
@@ -184,6 +182,7 @@ func (app *Application) Init(ctx context.Context, c Config) (<-chan ping.PingRes
 	return channel, existingData
 }
 
+// Finish prints the last frame and a summary to the main screen, so that they're still there after exiting.
 func (app *Application) Finish() {
 	_ = app.term.ClearScreen(terminal.UpdateSize)
 	app.term.Print(app.g.LastFrame())
@@ -287,8 +286,13 @@ func (app *Application) makeErrorGenerator() {
 		crash.Go(func() { app.errorChannel <- errors.New("Test Error") })
 		return nil
 	})
+	app.addListener('p', func(r rune) error {
+		crash.Go(func() { panic("Test Panic") })
+		return nil
+	})
 	helpCopy = append(helpCopy,
 		gui.Typography{ToPrint: "Press " + themes.Positive("e") + " to generate a test error.", TextLen: 6 + 1 + 26, Alignment: gui.Left},
+		gui.Typography{ToPrint: "Press " + themes.Negative("p") + " to generate a test panic.", TextLen: 6 + 1 + 26, Alignment: gui.Left},
 	)
 }
 

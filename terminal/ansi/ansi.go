@@ -73,6 +73,14 @@ const (
 	FormattingReset = CSI + "0m"
 	HideCursor      = CSI + "?25l"
 	ShowCursor      = CSI + "?25h"
+
+	// EnterAlternateScreen saves the cursor and switches to a new blank screen the size of the window, which
+	// has no scroll back. The main screen (i.e. the user's shell) is untouched until [ExitAlternateScreen].
+	//
+	// https://learn.microsoft.com/en-us/windows/console/console-virtual-terminal-sequences#alternate-screen-buffer
+	EnterAlternateScreen = CSI + "?1049h"
+	// ExitAlternateScreen discards the alternate screen, restoring the main screen and its cursor position.
+	ExitAlternateScreen = CSI + "?1049l"
 )
 
 // CursorPosition compacted when defaults are passed, some chars may be elided:

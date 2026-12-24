@@ -13,6 +13,7 @@ import (
 
 	"github.com/Lexer747/acci-ping/terminal"
 	"github.com/Lexer747/acci-ping/utils/bytes"
+	"github.com/Lexer747/acci-ping/utils/crash"
 	"github.com/Lexer747/acci-ping/utils/sliceutils"
 )
 
@@ -55,14 +56,14 @@ func (n *Notification[T]) NewValue(g GUI, toShow T, buffer *bytes.ConcurrentBuf,
 	g.Paint(n.locklessRender(n.lastSize, buffer))
 	n.m.Unlock()
 	// Now after some timeout, remove the value and re-render
-	go func() {
+	crash.Go(func() {
 		<-time.After(timeout)
 		n.m.Lock()
 		delete(n.storage, key)
 		// don't use the size from this call, it may have changed.
 		g.Paint(n.locklessRender(n.lastSize, buffer))
 		n.m.Unlock()
-	}()
+	})
 }
 
 // NewSize should be called when only a size update has occurred. This will cause all future re-paints to use

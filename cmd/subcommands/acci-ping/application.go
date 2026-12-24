@@ -27,6 +27,7 @@ import (
 	"github.com/Lexer747/acci-ping/utils/application"
 	"github.com/Lexer747/acci-ping/utils/backoff"
 	"github.com/Lexer747/acci-ping/utils/channels"
+	"github.com/Lexer747/acci-ping/utils/crash"
 	"github.com/Lexer747/acci-ping/utils/errors"
 	"github.com/Lexer747/acci-ping/utils/exit"
 	"github.com/Lexer747/acci-ping/utils/timing"
@@ -113,42 +114,30 @@ func (app *Application) Run(
 	defer close(guiSpeedChange)
 	// Very high FPS is good for responsiveness in the UI (since it's locked) and re-drawing on a re-size.
 	graph, cleanup, terminalSizeUpdates, err := app.g.Run(ctx, cancelFunc, app.listeners(), app.fallbacks)
-	termRecover := func() {
-		_ = app.term.ClearScreen(terminal.UpdateSize)
-		cleanup()
-		if err := recover(); err != nil {
-			panic(err)
-		}
-	}
 	terminalUpdates := channels.FanInFanOut(ctx, terminalSizeUpdates, 0, 4)
 
-	// https://go.dev/ref/spec#Handling_panics
-	// https://go.dev/blog/defer-panic-and-recover
-	//
-	// Each go routine needs to handle a panic in the same way.
 	if fileData != nil {
-		go func() {
-			defer termRecover()
+		crash.Go(func() {
 			app.writeToFile(ctx, fileData, fileChannel)
-		}()
+		})
 	}
-	go func() {
-		defer termRecover()
+	crash.Go(func() {
 		app.toastNotifications(ctx, terminalUpdates[0])
-	}()
-	go func() {
-		defer termRecover()
+	})
+	crash.Go(func() {
 		app.help(ctx, !*app.config.hideHelpOnStart, helpCh, terminalUpdates[1])
-	}()
-	go func() {
-		defer termRecover()
+	})
+	crash.Go(func() {
 		app.showControls(ctx, control, guiControlChannel, terminalUpdates[2])
-	}()
-	go func() {
-		defer termRecover()
+	})
+	crash.Go(func() {
 		app.showSpeedChanges(ctx, guiSpeedChange, terminalUpdates[3])
+	})
+	// Background go-routines are covered by the terminal's own [crash.OnPanic] subscriber.
+	defer func() {
+		_ = app.term.ClearScreen(terminal.UpdateSize)
+		cleanup()
 	}()
-	defer termRecover()
 	exit.OnError(err)
 	return graph()
 }
@@ -173,6 +162,12 @@ func (app *Application) Init(ctx context.Context, c Config) (<-chan ping.PingRes
 	}
 	app.startup.Done("loadFile")
 
+	// This must be done before starting the network. It may ask the terminal for its background colour, and if
+	// another go-routine panics before we read the reply then the reply ends up as input to the user's shell.
+	themeErr := application.LoadTheme(*c.theme, app.term)
+	appThemeStartUp()
+	app.startup.Done("theme")
+
 	channel, speedChange, err := p.CreateFlexibleChannel(
 		ctx,
 		existingData.URL,
@@ -184,10 +179,7 @@ func (app *Application) Init(ctx context.Context, c Config) (<-chan ping.PingRes
 	exit.OnError(err)
 	app.speedChange = speedChange
 	app.startup.Done("network")
-	err = application.LoadTheme(*c.theme, app.term)
-	appThemeStartUp()
-	app.startup.Done("theme")
-	go func() { app.errorChannel <- err }()
+	crash.Go(func() { app.errorChannel <- themeErr })
 
 	return channel, existingData
 }
@@ -220,10 +212,10 @@ func (app *Application) addListeners(control graph.Presentation, guiSpeedChange 
 				Value:     control.Following,
 			},
 		}
-		go func() {
+		crash.Go(func() {
 			app.graphControlPlane <- update
 			guiControlChannel <- update
-		}()
+		})
 		return nil
 	})
 	app.addListener('l', func(rune) error {
@@ -239,24 +231,24 @@ func (app *Application) addListeners(control graph.Presentation, guiSpeedChange 
 				Value:     control.YAxisScale,
 			},
 		}
-		go func() {
+		crash.Go(func() {
 			app.graphControlPlane <- update
 			guiControlChannel <- update
-		}()
+		})
 		return nil
 	})
 	app.addListener('+', func(rune) error {
-		go func() {
+		crash.Go(func() {
 			app.speedChange <- ping.Faster
 			guiSpeedChange <- ping.Faster
-		}()
+		})
 		return nil
 	})
 	app.addListener('-', func(rune) error {
-		go func() {
+		crash.Go(func() {
 			app.speedChange <- ping.Slower
 			guiSpeedChange <- ping.Slower
-		}()
+		})
 		return nil
 	})
 }
@@ -292,7 +284,7 @@ func (app *Application) writeToFile(ctx context.Context, ourData *data.Data, inp
 
 func (app *Application) makeErrorGenerator() {
 	app.addListener('e', func(r rune) error {
-		go func() { app.errorChannel <- errors.New("Test Error") }()
+		crash.Go(func() { app.errorChannel <- errors.New("Test Error") })
 		return nil
 	})
 	helpCopy = append(helpCopy,

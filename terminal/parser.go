@@ -1,6 +1,6 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2025 Lexer747
+// Copyright 2025-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -16,6 +16,7 @@ import (
 
 	"github.com/Lexer747/acci-ping/gui/themes"
 	"github.com/Lexer747/acci-ping/terminal/ansi"
+	"github.com/Lexer747/acci-ping/utils/crash"
 	"github.com/Lexer747/acci-ping/utils/errors"
 	"golang.org/x/term"
 )
@@ -47,9 +48,11 @@ func (t *Terminal) tryGetBackgroundColour() bool {
 	// from the terminal and it's not just printed unhelpfully for the user.
 	oldState, _ := term.MakeRaw(t.stdinFd)
 	// Always put the terminal back no matter if we succeeded or failed.
-	defer func() {
-		_ = term.Restore(t.stdinFd, oldState)
-	}()
+	restore := func() { _ = term.Restore(t.stdinFd, oldState) }
+	// Other go-routines may already running at this point, if they panic they also need to restore it.
+	// Deferred first so that we only unsubscribe once the terminal is restored.
+	defer crash.OnPanic(restore)()
+	defer restore()
 	// Since read may block forever (a unhelpful terminal for example) therefore we need a sane timeout here.
 	// Note that this does leak the go-routine if the terminal does actually never return.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
@@ -81,7 +84,7 @@ func (t *Terminal) tryGetBackgroundColour() bool {
 	}
 	result := make(chan rgb)
 
-	go func() {
+	crash.Go(func() {
 		// TODO also support rgb:RR/GG/BB responses
 		// TODO also support rgba:RRRR/GGGG/BBBB/AAAA responses
 		// TODO also support rgba:0/0/BBBB/ responses (right now we parse 4 fixed digits)
@@ -120,7 +123,7 @@ func (t *Terminal) tryGetBackgroundColour() bool {
 		}
 		slog.Info("background colour query done", "r", red, "g", green, "b", blue)
 		result <- rgb{red: red, green: green, blue: blue}
-	}()
+	})
 
 	// Now finally conclude this saga by waiting on the timeout signal or the valid result from the terminal.
 	select {

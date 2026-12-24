@@ -1,6 +1,6 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2024-2025 Lexer747
+// Copyright 2024-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -8,6 +8,8 @@ package channels
 
 import (
 	"context"
+
+	"github.com/Lexer747/acci-ping/utils/crash"
 )
 
 // TeeBufferedChannel, duplicates the channel such that both returned channels receive values from [c], this
@@ -18,22 +20,22 @@ func TeeBufferedChannel[T any](ctx context.Context, c <-chan T, channelSize int)
 ) {
 	left := make(chan T, channelSize)
 	right := make(chan T, channelSize)
-	go func() {
+	crash.Go(func() {
 		defer close(left)
 		defer close(right)
 		for {
 			select {
 			case <-ctx.Done():
 			case v := <-c:
-				go func() {
+				crash.Go(func() {
 					left <- v
-				}()
-				go func() {
+				})
+				crash.Go(func() {
 					right <- v
-				}()
+				})
 			}
 		}
-	}()
+	})
 	return left, right
 }
 
@@ -48,7 +50,7 @@ func FanInFanOut[T any](ctx context.Context, c <-chan T, channelSize, fanOutCoun
 	for i := range fanOutCount {
 		outChans[i] = make(chan T, channelSize)
 	}
-	go func() {
+	crash.Go(func() {
 		defer func() {
 			for i := range fanOutCount {
 				close(outChans[i])
@@ -59,13 +61,13 @@ func FanInFanOut[T any](ctx context.Context, c <-chan T, channelSize, fanOutCoun
 			case <-ctx.Done():
 			case v := <-c:
 				for i := range fanOutCount {
-					go func() {
+					crash.Go(func() {
 						outChans[i] <- v
-					}()
+					})
 				}
 			}
 		}
-	}()
+	})
 	result := make([]<-chan T, fanOutCount)
 	for i := range fanOutCount {
 		result[i] = outChans[i]

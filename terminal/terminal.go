@@ -197,6 +197,21 @@ func (t *Terminal) UpdateSize() error {
 	return err
 }
 
+// ShrinkHeight makes the terminal act as if it's [lines] shorter than it really is, including after it's
+// resized. This does nothing if the terminal has a fixed size.
+func (t *Terminal) ShrinkHeight(lines int) error {
+	if !t.isDynamicSize {
+		return nil
+	}
+	realSize := t.terminalSizeCallBack
+	t.terminalSizeCallBack = func() (Size, error) {
+		size, err := realSize()
+		size.Height = max(size.Height-lines, 1)
+		return size, err
+	}
+	return t.UpdateSize()
+}
+
 type Listener struct {
 	// Action the callback which will be invoked when a user inputs the applicable rune, the rune passed is
 	// the same rune passed to applicable. Note the terminal size will have been updated before this called,

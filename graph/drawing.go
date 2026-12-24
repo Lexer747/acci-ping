@@ -380,9 +380,10 @@ func titleRate(rates data.Rates) string {
 }
 
 // withoutGUI knows how to composite the parts of a frame and the spinner, returning a lambda which will draw
-// the computed frame to the given writer, with no GUI elements.
+// the computed frame to the given writer, with no GUI elements. It's for the main screen so doesn't clear, see
+// [terminal.Terminal.ClearScreen].
 func withoutGUI(toDraw *draw.Buffer) func(io.Writer) error {
-	return painter(toDraw, true, draw.GraphIndexes)
+	return painter(toDraw, false, draw.GraphIndexes)
 }
 
 // withGUI knows how to composite the parts of a frame and the spinner, returning a lambda which will draw the

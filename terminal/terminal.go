@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Lexer747/acci-ping/gui/themes"
 	"github.com/Lexer747/acci-ping/terminal/ansi"
@@ -60,17 +61,22 @@ type Terminal struct {
 	stdin                io.ReadWriter
 	stdout               io.ReadWriter
 	terminalSizeCallBack func() (Size, error)
-	// should be called if a panic occurs otherwise stacktraces are unreadable
-	cleanup              func()
 	fallbacks            []Listener
 	listeners            []ConditionalListener
 	size                 atomic.Of[Size]
+	// writeMutex guards all writes to stdout as well as [Terminal.alternateScreen] and [Terminal.crashed], so
+	// that the screen can't be swapped half way through a write.
+	writeMutex           sync.Mutex
 	stdinFd              int
 	backgroundColour     themes.Luminance
 	backgroundDiscovered backgroundDiscovered
 	isTestTerminal       bool
 	isDynamicSize        bool
 	neverRaw             bool
+	// alternateScreen is true while the alternate screen buffer is being shown.
+	alternateScreen bool
+	// crashed is true once a panic has torn down the terminal, all further writes are dropped.
+	crashed bool
 }
 
 // NewTerminal creates a new terminal which immediately tries to verify that it can operate for
@@ -244,13 +250,18 @@ func (userControlCErr) Error() string {
 // block on the users input and forward characters to the relevant listener. By default a `ctrl+C` listener is
 // added which will call the [stop] function when detected.
 //
-// The first return value is a clean up function which recover from a panic, putting the terminal back into
-// normal mode and unhooking the listeners so that the program terminates gracefully upon a panic in another
-// thread. It should be called like so:
+// While raw the terminal shows the alternate screen buffer, so nothing drawn will end up in the user's scroll
+// back and whatever was on their screen before is restored by the clean up.
+//
+// The first return value is a clean up function which puts the terminal back into normal mode, showing the main
+// screen again. The caller must call it once they have stopped drawing, `ctrl+C` only cancels the context
+// because at that point another thread may still be part way through drawing. It's safe to call many times. If
+// a go-routine started by [crash.Go] panics then the clean up is done automatically. It should be called like
+// so:
 //
 //	term, _ := terminal.NewTerminal()
 //	cleanup, _ := term.StartRaw(ctx, stop)
-//	defer cleanup() // Graceful panic recovery
+//	defer cleanup() // Restore the terminal
 //	<-ctx.Done() // Wait till user cancels with ctrl+C
 //
 // To block a main thread until the `ctrl+C` listener is hit, simply wait on the input [ctx.Done()] channel.
@@ -263,46 +274,43 @@ func (t *Terminal) StartRaw(
 	listeners []ConditionalListener,
 	fallbacks []Listener,
 ) (func(), error) {
-	restore := func() {}
 	if t.neverRaw {
-		return restore, nil
+		return func() {}, nil
 	}
+	restoreMode := func() {}
 	if !t.isTestTerminal {
 		oldState, err := term.MakeRaw(t.stdinFd)
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to set terminal to raw mode")
 		}
-		unsubscribe := crash.OnPanic(func() {
-			t.Print(ansi.ShowCursor)
-			_ = term.Restore(t.stdinFd, oldState)
-		})
-		restore = func() {
-			_ = term.Restore(t.stdinFd, oldState)
-			unsubscribe()
-		}
+		restoreMode = func() { _ = term.Restore(t.stdinFd, oldState) }
 	}
-	ctrlCAction := func(rune) error {
-		t.Print(ansi.ShowCursor)
-		restore()
+	unsubscribe := crash.OnPanic(func() {
+		t.exitAlternateScreen(true)
+		restoreMode()
+	})
+	cleanup := sync.OnceFunc(func() {
+		t.exitAlternateScreen(false)
+		restoreMode()
+		unsubscribe()
 		stop(UserCancelled)
-		return nil
-	}
-	t.cleanup = func() {
-		_ = ctrlCAction('\x00')
-	}
+	})
 
 	controlCListener := ConditionalListener{
 		Applicable: func(r rune) bool { return r == '\x03' },
 		Name:       "ctrl+c",
-		Action:     ctrlCAction,
+		Action: func(rune) error {
+			stop(UserCancelled)
+			return nil
+		},
 	}
 	t.listeners = slices.Concat(t.listeners, []ConditionalListener{controlCListener}, listeners)
 	if fallbacks != nil {
 		t.fallbacks = fallbacks
 	}
-	t.Print(ansi.HideCursor)
-	crash.Go(func() { t.beingListening(ctx) })
-	return t.cleanup, nil
+	t.enterAlternateScreen()
+	crash.Go(func() { t.beingListening(ctx, stop) })
+	return cleanup, nil
 }
 
 type ClearBehaviour int
@@ -313,9 +321,9 @@ const (
 	UpdateSizeAndMoveHome ClearBehaviour = 3 // Does both.
 )
 
-// ClearScreen will "clear" the current terminal, I'm unsure exactly how this works in terms of terminal
-// history and this is an area for improvement still. The parameter indicates what should happen after the
-// terminal is cleared.
+// ClearScreen will clear the screen currently being shown. On the main screen this is done by scrolling the
+// existing contents into the terminal's history so that they aren't lost, the alternate screen has no history so
+// it's simply erased. The parameter indicates what should happen before and after the terminal is cleared.
 func (t *Terminal) ClearScreen(behaviour ClearBehaviour) error {
 	if behaviour == UpdateSize || behaviour == UpdateSizeAndMoveHome {
 		err := t.UpdateSize()
@@ -323,8 +331,13 @@ func (t *Terminal) ClearScreen(behaviour ClearBehaviour) error {
 			return errors.Wrap(err, "while ClearScreen")
 		}
 	}
-	t.Print(strings.Repeat("\n", t.size.Get().Height))
-	err := t.Print(ansi.Clear)
+	toClear := ansi.Clear
+	if !t.onAlternateScreen() {
+		// Don't use [ansi.Clear] here, many terminals (e.g. Windows Terminal) implement it by scrolling the
+		// whole screen into the history, which would add a page of whitespace for each clear (See #48).
+		toClear = ansi.EraseInDisplay(ansi.CursorToScreenEnd) + strings.Repeat("\n", t.linesToScroll())
+	}
+	err := t.Print(toClear)
 	if behaviour == MoveHome || behaviour == UpdateSizeAndMoveHome {
 		err = errors.Join(err, t.Print(ansi.Home))
 	}
@@ -340,6 +353,11 @@ func (t *Terminal) Print(s string) error {
 // Write will print the passed bytes to the stdout controlled by the terminal, returning the standard number
 // of bytes written and error.
 func (t *Terminal) Write(b []byte) (int, error) {
+	t.writeMutex.Lock()
+	defer t.writeMutex.Unlock()
+	if t.crashed {
+		return len(b), nil
+	}
 	return t.stdout.Write(b)
 }
 
@@ -360,6 +378,47 @@ func (t *Terminal) BackgroundColour() (themes.Luminance, bool) {
 	return t.backgroundColour, t.backgroundDiscovered == foundSuccess
 }
 
+func (t *Terminal) enterAlternateScreen() {
+	t.writeMutex.Lock()
+	defer t.writeMutex.Unlock()
+	_, _ = t.stdout.Write([]byte(ansi.EnterAlternateScreen + ansi.HideCursor))
+	t.alternateScreen = true
+}
+
+// exitAlternateScreen goes back to the main screen. It does nothing if that's already being shown, because
+// repeating the sequence would move the cursor back to where it was saved. If [crashed] then nothing else will
+// be written by this terminal, otherwise a thread which is still drawing could erase the stacktrace.
+func (t *Terminal) exitAlternateScreen(crashed bool) {
+	t.writeMutex.Lock()
+	defer t.writeMutex.Unlock()
+	t.crashed = t.crashed || crashed
+	if !t.alternateScreen {
+		return
+	}
+	_, _ = t.stdout.Write([]byte(ansi.ExitAlternateScreen + ansi.ShowCursor))
+	t.alternateScreen = false
+}
+
+// linesToScroll is how many new lines are needed to scroll everything above the cursor off the screen.
+func (t *Terminal) linesToScroll() int {
+	height := t.GetSize().Height
+	if t.isDynamicSize {
+		return height
+	}
+	// A fixed size may be smaller than the real screen, which would leave some of the old contents behind.
+	realSize, err := getCurrentTerminalSize(os.Stdout)
+	if err == nil {
+		height = max(height, realSize.Height)
+	}
+	return height
+}
+
+func (t *Terminal) onAlternateScreen() bool {
+	t.writeMutex.Lock()
+	defer t.writeMutex.Unlock()
+	return t.alternateScreen
+}
+
 var TermSizeError = errors.New("failed to get terminal size")
 var TermRawError = errors.New("failed to set terminal to raw mode")
 
@@ -376,19 +435,17 @@ type listenResult struct {
 	n   int
 }
 
-func (t *Terminal) beingListening(ctx context.Context) {
+func (t *Terminal) beingListening(ctx context.Context, stop context.CancelCauseFunc) {
 	buffer := make([]byte, 20)
 	listenChannel := make(chan listenResult, 20)
 	processingChannel := make(chan struct{})
 	// Create a go-routine which continuously reads from stdin
 	crash.Go(func() {
-		defer t.cleanup()
 		// This is blocking hence why the go-routine wrapper exists, we still only free ourself when
 		// the outer context is done which is racey.
 		t.listen(ctx, listenChannel, processingChannel, buffer)
 	})
 
-	defer t.cleanup()
 	for {
 		// Spin forever, waiting on input from the context which has cancelled us from else where, or a new
 		// input char.
@@ -404,6 +461,7 @@ func (t *Terminal) beingListening(ctx context.Context) {
 				panic(errors.Wrap(err, "unexpected read failure in terminal"))
 			}
 			if received.n <= 0 {
+				stop(UserCancelled)
 				return // cancelled
 			}
 			heard := string(buffer[:received.n])

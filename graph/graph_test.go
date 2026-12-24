@@ -207,15 +207,16 @@ func TestXAxisFillsDrawableArea(t *testing.T) {
 		for _, w := range widths {
 			size := terminal.Size{Height: 40, Width: w}
 			g := newTestGraph(t, size, d, graph.Linear, following)
-			bounds := g.ComputeXAxisBounds(size, following)
-			assert.Assert(t, len(bounds) > 0)
+			g.ComputeFrame()
+			spans := g.XAxisSpans()
+			assert.Assert(t, len(spans) > 0)
 			if !following {
-				assert.Equal(t, bounds[0].StartX, 6, "first span starts after the y-axis labels (w=%d)", w)
+				assert.Equal(t, spans[0].StartX(), 6, "first span starts after the y-axis labels (w=%d)", w)
 			}
-			last := bounds[len(bounds)-1]
-			assert.Equal(t, last.EndX, size.Width, "last span fills to the terminal width (w=%d following=%t)", w, following)
-			for i := 1; i < len(bounds); i++ {
-				assert.Equal(t, bounds[i-1].EndX, bounds[i].StartX,
+			last := spans[len(spans)-1]
+			assert.Equal(t, last.EndX(), size.Width, "last span fills to the terminal width (w=%d following=%t)", w, following)
+			for i := 1; i < len(spans); i++ {
+				assert.Equal(t, spans[i-1].EndX(), spans[i].StartX(),
 					"spans are contiguous at index %d (w=%d following=%t)", i, w, following)
 			}
 		}
@@ -309,10 +310,10 @@ func initTestGraph(t *testing.T, size terminal.Size) (*graph.Graph, func(), erro
 func eval(t *testing.T, g *graph.Graph, input []ping.PingDataPoint) string {
 	t.Helper()
 	for _, p := range input {
-		g.AddPoint(ping.PingResults{Data: p, IP: []byte{}})
+		g.Data().AddPoint(ping.PingResults{Data: p, IP: []byte{}})
 	}
-	assert.Equal(t, int64(len(input)), g.Size())
+	assert.Equal(t, int64(len(input)), g.Data().TotalCount())
 	actual := g.ComputeFrame()
-	assert.Equal(t, int64(len(input)), g.Size())
+	assert.Equal(t, int64(len(input)), g.Data().TotalCount())
 	return actual
 }

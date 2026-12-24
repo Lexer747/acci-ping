@@ -50,10 +50,11 @@ type controlState struct {
 
 func (c controlState) render(size terminal.Size, buf *bytes.ConcurrentBuf) gui.PaintUpdate {
 	ret := gui.None
-	buf.Reset()
-	if !c.Following || c.YAxisScale != graph.Logarithmic {
+	// Anything previously drawn must be cleared, the new labels may not cover the old ones.
+	if buf.Len() != 0 {
 		ret = ret | gui.Invalidate
 	}
+	buf.Reset()
 	paint := false
 	var box gui.Box
 	switch {

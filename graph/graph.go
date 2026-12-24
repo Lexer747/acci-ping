@@ -152,10 +152,10 @@ func (g *Graph) Run(
 				if err != nil {
 					return err
 				}
-				if size != g.Term.GetSize() {
-					slog.Info("sending size update", "size", size)
+				if newSize := g.Term.GetSize(); size != newSize {
+					slog.Info("sending size update", "old", size, "new", newSize)
+					size = newSize
 					terminalUpdates <- size
-					size = g.Term.GetSize()
 				}
 				// Lock the presentation layer (this ensures we don't get GUI tearing - as in one component
 				// has data from last frame and another component has data from this frame), compute a new
@@ -250,7 +250,8 @@ func (g *Graph) handleControl(ctx context.Context) {
 				return
 			}
 			guiChanged := p.FollowLatestSpan.DidChange || p.YAxisScale.DidChange
-			pr := Presentation{}
+			// Start from the current presentation not empty (See #46).
+			pr := g.presentation.Get()
 			if p.FollowLatestSpan.DidChange {
 				pr.Following = p.FollowLatestSpan.Value
 				slog.Info("switching to:", "FollowLatestSpan", p.FollowLatestSpan.Value)

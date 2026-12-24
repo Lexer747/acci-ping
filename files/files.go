@@ -33,7 +33,7 @@ func LoadFile(path string) (*data.Data, *os.File, error) {
 	_, err = existingData.FromCompact(fromFile)
 	if err != nil {
 		f.Close()
-		return nil, nil, err
+		return nil, nil, errors.Wrapf(err, "couldn't read %q", path)
 	}
 
 	return existingData, f, nil

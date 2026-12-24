@@ -243,7 +243,7 @@ func TestData(t *testing.T) {
 			},
 			ExpectedTotalCount: 1,
 			//nolint:lll
-			ExpectedSummary: "www.google.com: PingsMeta#3 [224.0.0.2] | 01 Jan 2000 00:00:00 -> 00:00:00 (0s) | Average μ 5ms | SD σ 0s | Dropped 0 | Good Packets 1 | Packet Count 1 | Longest Streak 1",
+			ExpectedSummary: "www.google.com: PingsMeta#4 [224.0.0.2] | 01 Jan 2000 00:00:00 -> 00:00:00 (0s) | Average μ 5ms | SD σ 0s | Dropped 0 | Good Packets 1 | Packet Count 1 | Longest Streak 1",
 		},
 		{
 			Values: sameIP([]ping.PingDataPoint{
@@ -271,7 +271,7 @@ func TestData(t *testing.T) {
 			}},
 			ExpectedTotalCount: 5,
 			//nolint:lll
-			ExpectedSummary: "www.google.com: PingsMeta#3 [224.0.0.2] | 01 Jan 2000 00:00:00 -> 00:04:00 (4m0s) | Average μ 5.2ms | SD σ 1.483239ms | Dropped 0 | Good Packets 5 | Packet Count 5 | Longest Streak 5 01 Jan 2000 00:00:00 -> 00:04:00 (4m0s)",
+			ExpectedSummary: "www.google.com: PingsMeta#4 [224.0.0.2] | 01 Jan 2000 00:00:00 -> 00:04:00 (4m0s) | Average μ 5.2ms | SD σ 1.483239ms | Dropped 0 | Good Packets 5 | Packet Count 5 | Longest Streak 5 01 Jan 2000 00:00:00 -> 00:04:00 (4m0s)",
 		},
 		{
 			Values: slices.Concat(
@@ -339,7 +339,7 @@ func TestData(t *testing.T) {
 			}},
 			ExpectedTotalCount: 10,
 			//nolint:lll
-			ExpectedSummary: "www.google.com: PingsMeta#3 [224.0.0.2,255.255.255.255] | 01 Jan 2000 00:00:00 -> 00:00:00 (9ns) | Average μ 5ns | SD σ 1ns | Dropped 0 | Good Packets 10 | Packet Count 10 | Longest Streak 10 01 Jan 2000 00:00:00 -> 00:00:00 (9ns)",
+			ExpectedSummary: "www.google.com: PingsMeta#4 [224.0.0.2,255.255.255.255] | 01 Jan 2000 00:00:00 -> 00:00:00 (9ns) | Average μ 5ns | SD σ 1ns | Dropped 0 | Good Packets 10 | Packet Count 10 | Longest Streak 10 01 Jan 2000 00:00:00 -> 00:00:00 (9ns)",
 		},
 		{
 			Values: sameIP([]ping.PingDataPoint{
@@ -383,7 +383,7 @@ func TestData(t *testing.T) {
 				Current:         0,
 			}},
 			//nolint:lll
-			ExpectedSummary: "www.google.com: PingsMeta#3 [224.0.0.2] | 01 Jan 2000 00:00:00 -> 00:40:00 (40m0s) | Average μ 15.25ms | SD σ 1.707825ms | PacketLoss 20.0% | Dropped 1 | Good Packets 4 | Packet Count 5 | Longest Streak 2 01 Jan 2000 00:00:00 -> 00:10:00 (10m0s) | Longest Drop Streak 1",
+			ExpectedSummary: "www.google.com: PingsMeta#4 [224.0.0.2] | 01 Jan 2000 00:00:00 -> 00:40:00 (40m0s) | Average μ 15.25ms | SD σ 1.707825ms | PacketLoss 20.0% | Dropped 1 | Good Packets 4 | Packet Count 5 | Longest Streak 2 01 Jan 2000 00:00:00 -> 00:10:00 (10m0s) | Longest Drop Streak 1",
 		},
 	}
 

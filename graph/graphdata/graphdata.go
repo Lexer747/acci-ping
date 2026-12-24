@@ -86,6 +86,7 @@ func (gd *GraphData) LockFreeTotalCount(proof LockFree) int64    { return gd.dat
 func (gd *GraphData) LockFreeHeader(proof LockFree) *data.Header { return gd.data.Header }
 func (gd *GraphData) LockFreeURL(proof LockFree) string          { return gd.data.URL }
 func (gd *GraphData) LockFreeRuns(proof LockFree) *data.Runs     { return gd.data.Runs }
+func (gd *GraphData) LockFreeRates(proof LockFree) data.Rates    { return gd.data.Rates }
 func (gd *GraphData) LockFreeSpanInfos(proof LockFree) Spans     { return gd.spans }
 
 func (gd *GraphData) LockFreeIter(proof LockFree, followLatestSpan bool) *Iter {
@@ -123,11 +124,17 @@ func (i *Iter) IsLast(index int64) bool {
 }
 
 func (gd *GraphData) addPointToSpans(p ping.PingDataPoint, index int64) {
-	differentSpan := gd.spans[gd.spanIndex].AddPoint(p, index)
+	current := gd.spans[gd.spanIndex]
+	var differentSpan bool
+	if rate, ok := gd.data.Rates.At(index); ok {
+		differentSpan = current.addPointWithRate(p, index, rate)
+	} else {
+		differentSpan = current.AddPoint(p, index)
+	}
 	if differentSpan {
 		gd.spans = append(gd.spans, NewSpanInfo())
 		gd.spanIndex++
-		gd.spans[gd.spanIndex].AddPoint(p, index)
+		gd.spans[gd.spanIndex].addFirstPoint(p, index)
 	}
 }
 
@@ -151,6 +158,8 @@ func NewSpanInfo() *SpanInfo {
 	}
 }
 
+// AddPoint adds a point for which the ping rate is unknown, returning true if the point belongs in a new
+// span.
 func (si *SpanInfo) AddPoint(p ping.PingDataPoint, index int64) bool {
 	const debug = false
 	switch si.Count {
@@ -241,6 +250,35 @@ func (si *SpanInfo) AddPoint(p ping.PingDataPoint, index int64) bool {
 		return false
 	}
 }
+
+// addPointWithRate is [SpanInfo.AddPoint] for when we know what the gap between pings should've been, so
+// there's no need to guess from the statistics. Returns true if the point belongs in a new span.
+func (si *SpanInfo) addPointWithRate(p ping.PingDataPoint, index int64, rate data.RateChange) bool {
+	if si.Count == 0 {
+		si.addFirstPoint(p, index)
+		return false
+	}
+	if rate.Event == ping.SessionStart && rate.Index == index {
+		return true
+	}
+	// Even within a session we could stop pinging for a long time, e.g. the computer went to sleep. A ping
+	// can't be late until it's had the time to be dropped, hence the timeout is the smallest gap we
+	// consider.
+	expected := max(rate.Period, ping.ReplyTimeout)
+	if si.LastPoint.DropReason == ping.DNSFailure {
+		expected = max(expected, slowDNSFailure)
+	}
+	if p.Timestamp.Sub(si.LastPoint.Timestamp) > allowedMissedPings*expected {
+		return true
+	}
+	si.add(p, index)
+	return false
+}
+
+const allowedMissedPings = 4
+
+// DNS failure can be OS level timeout which is an independent variable compared to other timeouts and rates.
+const slowDNSFailure = 15 * time.Second
 
 const allowedStandardDeviations = 4.0
 const allowedDroppedStandardDeviations = 9.0

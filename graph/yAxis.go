@@ -71,11 +71,12 @@ func computeYAxis(
 	size terminal.Size,
 	stats *data.Stats,
 	url string,
+	rates data.Rates,
 	scale YAxisScale,
 ) drawingYAxis {
 	toWriteTo.Grow(size.Height)
 
-	makeTitle(toWriteTo, size, stats, url)
+	makeTitle(toWriteTo, size, stats, url, rates)
 
 	gapSize := 2
 	if size.Height > 20 {

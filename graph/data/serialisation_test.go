@@ -1,6 +1,6 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2024-2025 Lexer747
+// Copyright 2024-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -130,6 +130,16 @@ func TestCompactRuns(t *testing.T) {
 	testCompacter(t, testRuns, &data.Runs{})
 }
 
+func TestCompactRates(t *testing.T) {
+	t.Parallel()
+	testRates := &data.Rates{
+		{Index: 0, Period: time.Second, Event: ping.RateInferred},
+		{Index: 10, Period: 0, Event: ping.SessionStart},
+		{Index: 20, Period: 1250 * time.Millisecond, Event: ping.SpeedChange},
+	}
+	testCompacter(t, testRates, &data.Rates{})
+}
+
 func TestCompactEmptyData(t *testing.T) {
 	t.Parallel()
 	testData := data.NewData("www.google.com")
@@ -146,6 +156,24 @@ func TestCompactData(t *testing.T) {
 	testData.AddPoint(ping.PingResults{
 		Data: ping.PingDataPoint{Duration: 2, Timestamp: time.UnixMilli(2000)},
 		IP:   net.IPv4bcast,
+	})
+	testCompacter(t, testData, &data.Data{})
+}
+
+func TestCompactDataWithRates(t *testing.T) {
+	t.Parallel()
+	testData := data.NewData("www.google.com")
+	testData.AddPoint(ping.PingResults{
+		Data:      ping.PingDataPoint{Duration: 1, Timestamp: time.UnixMilli(1000)},
+		IP:        net.IPv4bcast,
+		Period:    time.Second,
+		RateEvent: ping.SessionStart,
+	})
+	testData.AddPoint(ping.PingResults{
+		Data:      ping.PingDataPoint{Duration: 2, Timestamp: time.UnixMilli(2250)},
+		IP:        net.IPv4bcast,
+		Period:    1250 * time.Millisecond,
+		RateEvent: ping.SpeedChange,
 	})
 	testCompacter(t, testData, &data.Data{})
 }

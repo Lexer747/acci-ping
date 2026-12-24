@@ -28,7 +28,12 @@ import (
 	"github.com/Lexer747/acci-ping/utils/errors"
 	"github.com/Lexer747/acci-ping/utils/exit"
 	"github.com/Lexer747/acci-ping/utils/flags"
+	"github.com/Lexer747/acci-ping/utils/timing"
 )
+
+// promptLines is how many lines are left free below the frame, so that when the shell prints its prompt the
+// top of the frame isn't scrolled off the screen.
+const promptLines = 3
 
 type Config struct {
 	*application.BuildInfo
@@ -96,6 +101,8 @@ func RunDrawFrame(c *Config) {
 
 	term, err := makeTerminal(c.termSize, c.DebugStrict())
 	exit.OnErrorMsg(err, "failed to open terminal to draw")
+	err = term.ShrinkHeight(promptLines)
+	exit.OnErrorMsg(err, "failed to get the terminal size")
 
 	err = application.LoadTheme(*c.theme, term)
 	exit.OnErrorMsg(err, "failed to use theme")
@@ -104,9 +111,7 @@ func RunDrawFrame(c *Config) {
 	for _, path := range toPrint {
 		run(term, path, c.Profiling(), *c.yAxisScale, *c.debugFollow, c.DebugStrict())
 	}
-	fmt.Println()
-	fmt.Println()
-	fmt.Println()
+	printPromptLines()
 }
 
 func run(term *terminal.Terminal, path string, profiling, logScale, debugFollow, debugStrict bool) {
@@ -127,19 +132,28 @@ func run(term *terminal.Terminal, path string, profiling, logScale, debugFollow,
 }
 
 func do(path string, term *terminal.Terminal, profiling, logScale, debugFollow, debugStrict bool) {
+	startup := timing.Start()
 	d, f, err := files.LoadFile(path)
 	exit.OnErrorMsg(err, "Couldn't open and read file, failed with")
 	f.Close()
 	if err != nil {
 		panic(err.Error())
 	}
+	startup.Done("loadFile")
 
 	scale := graph.Linear
 	if logScale {
 		scale = graph.Logarithmic
 	}
 	g := makeGraph(term, debugFollow, scale, debugStrict, d)
+	startup.Done("newGraph")
+	startup.Log("startup", "file", path)
 
+	// The frame is shorter than the terminal, without this clearing the screen would erase the last few lines
+	// of whatever came before it, instead of scrolling them. The extra line is because drawing a frame leaves
+	// the cursor one line above its x-axis, which would otherwise be erased by the next file's frame.
+	printPromptLines()
+	fmt.Println()
 	// TODO don't profile like this when iterating over a folder of inputs.
 	if profiling {
 		timer := time.NewTimer(time.Second * 30)
@@ -177,6 +191,10 @@ func makeTerminal(termSize *string, debugStrict bool) (*terminal.Terminal, error
 		t, err := terminal.NewTerminal()
 		return fallback(t, err)
 	}
+}
+
+func printPromptLines() {
+	fmt.Print(strings.Repeat("\n", promptLines))
 }
 
 func printGraph(g *graph.Graph) {

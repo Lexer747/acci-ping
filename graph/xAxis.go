@@ -7,7 +7,9 @@
 package graph
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Lexer747/acci-ping/graph/data"
@@ -19,7 +21,6 @@ import (
 	"github.com/Lexer747/acci-ping/terminal/typography"
 	"github.com/Lexer747/acci-ping/utils/bytes"
 	"github.com/Lexer747/acci-ping/utils/numeric"
-	"github.com/Lexer747/acci-ping/utils/sliceutils"
 )
 
 type XAxisSpanInfo struct {
@@ -30,6 +31,15 @@ type XAxisSpanInfo struct {
 	startX    int
 	endX      int
 	width     int
+	count     int
+}
+
+func (x *XAxisSpanInfo) merge(span *graphdata.SpanInfo) {
+	x.spans = append(x.spans, span)
+	x.spanStats = x.spanStats.Merge(span.SpanStats)
+	x.pingStats = x.pingStats.Merge(span.PingStats)
+	x.timeSpan = x.timeSpan.Merge(span.TimeSpan)
+	x.count += span.Count
 }
 
 type drawingXAxis struct {
@@ -154,63 +164,106 @@ func computeXAxis(
 // have 5 recording sessions [*graphdata.SpanInfo], but the middle two are so short they would only take up 1
 // pixel in the x-axis. This function has the agency to combine those middle spans when creating the
 // [XAxisSpanInfo].
+//
+// Sessions are only combined when there isn't the room to draw them all, see [joinSmallSpans] for which ones.
 func combineSpansPixelWise(spans []*graphdata.SpanInfo, startingWidth, total int) []*XAxisSpanInfo {
+	// The narrowest width which still fits the day and month from the label, e.g. "02 Jan", and its padding.
+	const smallestLabel = 8
+	// TODO make this configurable - right now we just use a percentage of the start width or the smallest
+	// label when the screen is small.
+	minPixels := max(int(float64(startingWidth)*0.05), smallestLabel)
+	total = max(total, 1)
+	isSmall := func(count int) bool { return startingWidth*count/total < minPixels }
+
+	// Only half the width can be used up by the minimums, so that there's plenty left to show which spans
+	// have the most pings.
+	joined := joinSmallSpans(spans, startingWidth/(2*minPixels), isSmall)
 	retSpans := make([]*XAxisSpanInfo, 0, len(spans))
-	// TODO make this configurable - right now we just use a percentage of the start width or 5 when the
-	// screen is small.
-	minPixels := max(int(float64(startingWidth)*0.05), 5)
-	acc := 0.0
-	idx := 0
-	for _, span := range spans {
-		ratio := float64(span.Count) / (float64(total))
-		width := int(float64(startingWidth) * ratio)
-		if width >= minPixels && acc == 0.0 {
-			retSpans = append(retSpans, &XAxisSpanInfo{
-				spans:     []*graphdata.SpanInfo{span},
-				spanStats: span.SpanStats,
-				pingStats: span.PingStats,
-				timeSpan:  span.TimeSpan,
-				width:     width,
-			})
-			idx++
+	for i, span := range spans {
+		if joined[i] {
+			retSpans[len(retSpans)-1].merge(span)
 			continue
 		}
-		width = int(float64(startingWidth) * (acc + ratio))
-		if width >= minPixels {
-			retSpans[idx].spans = append(retSpans[idx].spans, span)
-			retSpans[idx].spanStats = retSpans[idx].spanStats.Merge(span.SpanStats)
-			retSpans[idx].pingStats = retSpans[idx].pingStats.Merge(span.PingStats)
-			retSpans[idx].timeSpan = retSpans[idx].timeSpan.Merge(span.TimeSpan)
-			retSpans[idx].width = width
-			acc = 0.0
-			idx++
-			continue
-		}
-		if acc == 0.0 {
-			retSpans = append(retSpans, &XAxisSpanInfo{
-				spans:     []*graphdata.SpanInfo{span},
-				spanStats: span.SpanStats,
-				pingStats: span.PingStats,
-				timeSpan:  span.TimeSpan,
-			})
-		} else {
-			retSpans[idx].spans = append(retSpans[idx].spans, span)
-			retSpans[idx].spanStats = retSpans[idx].spanStats.Merge(span.SpanStats)
-			retSpans[idx].pingStats = retSpans[idx].pingStats.Merge(span.PingStats)
-			retSpans[idx].timeSpan = retSpans[idx].timeSpan.Merge(span.TimeSpan)
-		}
-		acc += ratio
+		retSpans = append(retSpans, &XAxisSpanInfo{
+			spans:     []*graphdata.SpanInfo{span},
+			spanStats: span.SpanStats,
+			pingStats: span.PingStats,
+			timeSpan:  span.TimeSpan,
+			count:     span.Count,
+		})
 	}
-	totalWidth := sliceutils.Fold(retSpans, 0, func(x *XAxisSpanInfo, acc int) int { return x.width + acc })
-	delta := startingWidth - totalWidth
-	toAdd := delta / len(retSpans)
+
+	// Every span gets the minimum, or an equal share when there's too many to fit, then whatever is left is
+	// split according to how many pings are in each span.
+	minPixels = min(minPixels, startingWidth/len(retSpans))
+	spare := startingWidth - minPixels*len(retSpans)
+	remaining := startingWidth
 	for _, span := range retSpans {
-		span.width += toAdd
-		totalWidth += toAdd
+		span.width = minPixels + spare*span.count/total
+		remaining -= span.width
 	}
-	delta = startingWidth - totalWidth
-	retSpans[len(retSpans)-1].width += delta
+	// Give the last span anything which was lost to rounding.
+	retSpans[len(retSpans)-1].width += remaining
 	return retSpans
+}
+
+// spanGroup is a run of neighbouring spans which [joinSmallSpans] has joined, [first] and [last] are the
+// inclusive indices of the run and [count] is how many pings are in all of it.
+//
+// Groups are stored in a slice at both their first and last index, which are the only places they should be
+// read from. Any entries in between are stale.
+type spanGroup struct {
+	first, last int
+	count       int
+}
+
+// joinSmallSpans picks which neighbouring spans to combine so that there's at most [limit] left. The returned
+// slice is true for every span which should be combined with the one before it.
+//
+// Only small spans are joined, and only until they're no longer small. A small span is never joined to a
+// large one because the time between them could be huge, which would squash all of the large span into the
+// edge of its own axis. This means there may still be more than [limit] left.
+func joinSmallSpans(spans []*graphdata.SpanInfo, limit int, isSmall func(count int) bool) []bool {
+	// no spans joined by default
+	joined := make([]bool, len(spans))
+	remaining := len(spans)
+	if remaining <= limit {
+		return joined
+	}
+	groups := make([]spanGroup, len(spans))
+	candidates := make([]int, 0, len(spans))
+	// build the candidates, every span which is small enough and has a small neighbour.
+	for i, span := range spans {
+		groups[i] = spanGroup{first: i, last: i, count: span.Count}
+		if i > 0 && isSmall(spans[i-1].Count) && isSmall(span.Count) {
+			candidates = append(candidates, i)
+		}
+	}
+
+	// Join the candidate spans which are closest in time first. One pass is enough because joining spans
+	// never changes the gaps between the others, and a group which isn't small will never become small again.
+	gapBefore := func(i int) time.Duration {
+		return spans[i].TimeSpan.Begin.Sub(spans[i-1].TimeSpan.End)
+	}
+	// Joining two spans leaves the time between them as empty space on their shared axis, and we stop once
+	// enough are joined. So the smallest gaps must go first to waste the least space. Without the sort we'd
+	// join whichever spans are the oldest, even if they were days apart.
+	slices.SortStableFunc(candidates, func(a, b int) int { return cmp.Compare(gapBefore(a), gapBefore(b)) })
+	for _, i := range candidates {
+		if remaining <= limit {
+			break
+		}
+		left, right := groups[i-1], groups[i]
+		if !isSmall(left.count) || !isSmall(right.count) {
+			continue
+		}
+		both := spanGroup{first: left.first, last: right.last, count: left.count + right.count}
+		groups[both.first] = both
+		groups[both.last] = both
+		joined[i] = true
+		remaining--
+	}
+	return joined
 }
 
 func xAxisDrawTimes(b *bytes.ConcurrentBuf, times []string, budget int, padding string) {

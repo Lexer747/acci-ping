@@ -1,6 +1,6 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2024-2025 Lexer747
+// Copyright 2024-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -8,7 +8,6 @@ package graph
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -264,14 +263,6 @@ func (g *Graph) handleControl(ctx context.Context) {
 				g.presentation.Set(pr)
 			}
 		}
-	}
-}
-
-func (g *Graph) checkf(shouldBeTrue bool, format string, a ...any) {
-	if g.debugStrict {
-		check.Checkf(shouldBeTrue, format, a...)
-	} else if !shouldBeTrue {
-		slog.Error("check failed: " + fmt.Sprintf(format, a...))
 	}
 }
 

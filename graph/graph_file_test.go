@@ -36,6 +36,8 @@ func init() {
 const (
 	inputPath  = "data/testdata/input"
 	outputPath = "data/testdata/output"
+
+	hugeOverDays = "huge-over-days"
 )
 
 type FileTest struct {
@@ -111,7 +113,7 @@ func TestFiles(t *testing.T) {
 		TimeZoneOfFile: winter,
 	}.Run)
 	t.Run("Span bugs", FileTest{
-		FileName:       "huge-over-days",
+		FileName:       hugeOverDays,
 		Sizes:          standardTestSizes,
 		TimeZoneOfFile: winter,
 	}.Run)
@@ -130,7 +132,7 @@ func TestFiles(t *testing.T) {
 func TestSmallWindows(t *testing.T) {
 	t.Parallel()
 	t.Run("Small Sizes", FileTest{
-		FileName: "huge-over-days",
+		FileName: hugeOverDays,
 		Sizes: []terminal.Size{
 			{Height: 1, Width: 1},
 			{Height: 2, Width: 2},
@@ -231,14 +233,14 @@ func produceFrame(
 	return th.EmulateTerminal(g.ComputeFrame(), output, size, terminalWrapping)
 }
 
-func newTestGraph(t *testing.T, size terminal.Size, d *data.Data, yAxis graph.YAxisScale, following bool) *graph.Graph {
-	t.Helper()
+func newTestGraph(tb testing.TB, size terminal.Size, d *data.Data, yAxis graph.YAxisScale, following bool) *graph.Graph {
+	tb.Helper()
 	stdin, _, term, setTerm, err := th.NewTestTerminal()
 	setTerm(size)
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(tb.Context())
 	// cancel this, we don't want the graph collecting from the channel in the background
 	cancel()
-	assert.NilError(t, err)
+	assert.NilError(tb, err)
 	pingChannel := make(chan ping.PingResults)
 	close(pingChannel)
 	g := graph.NewGraph(ctx, graph.GraphConfiguration{
@@ -249,6 +251,6 @@ func newTestGraph(t *testing.T, size terminal.Size, d *data.Data, yAxis graph.YA
 		Data:          d,
 		Presentation:  graph.Presentation{YAxisScale: yAxis, Following: following},
 	})
-	t.Cleanup(func() { stdin.WriteCtrlC(t) })
+	tb.Cleanup(func() { stdin.WriteCtrlC(tb) })
 	return g
 }

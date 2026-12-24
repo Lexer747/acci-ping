@@ -1,12 +1,13 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2024-2025 Lexer747
+// Copyright 2024-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
 package data
 
 import (
+	"fmt"
 	"io"
 
 	"github.com/Lexer747/acci-ping/utils/errors"
@@ -26,6 +27,7 @@ func (d *Data) AsCompact(w io.Writer) error {
 
 func (d *Data) write(ret []byte) int {
 	networkHeader, networkData := d.Network.twoPhaseWrite()
+	ratesHeader, ratesData := d.Rates.twoPhaseWrite()
 	i := writeByte(ret, DataID)
 	// We explicitly do not preserve the version in this data, we have migrated and the write code only ever
 	// supports the latest version.
@@ -44,6 +46,7 @@ func (d *Data) write(ret []byte) int {
 	i += writeStringLen(ret[i:], d.URL)
 	i += d.Runs.write(ret[i:])
 	i += d.Header.write(ret[i:])
+	i += ratesHeader(ret[i:])
 
 	// Phase 2 the variable length data
 	for _, insert := range d.InsertOrder {
@@ -54,6 +57,7 @@ func (d *Data) write(ret []byte) int {
 		i += blockData(ret[i:])
 	}
 	i += writeString(ret[i:], d.URL)
+	i += ratesData(ret[i:])
 	return i
 }
 
@@ -80,30 +84,43 @@ func (d *Data) FromCompact(input []byte) (int, error) {
 	i += readByte(input[i:], &d.PingsMeta)
 	switch d.PingsMeta {
 	case noRuns:
-		n, err := d.readVersion1(i, input)
-		if err != nil {
-			return i, errors.Wrap(err, "while reading compact Data")
-		}
-		i += n
-		d.migrate()
-		return i, nil
-	case runsWithNoIndex, currentDataVersion:
-		n, err := d.readVersion2(i, input)
-		if err != nil {
-			return i, errors.Wrap(err, "while reading compact Data")
-		}
-		i += n
-		d.migrate()
-		return i, nil
+		i, err = d.readVersion1(i, input)
+	case runsWithNoIndex, noRates:
+		i, err = d.readVersion2(i, input)
+	case currentDataVersion:
+		i, err = d.readVersion4(i, input)
 	default:
-		panic("exhaustive:enforce")
+		// This byte came from a file so it can be any value, notably newer versions of acci-ping may have
+		// written a format this binary doesn't know about.
+		return i, &UnsupportedVersionError{Version: byte(d.PingsMeta)}
 	}
+	if err != nil {
+		return i, errors.Wrap(err, "while reading compact Data")
+	}
+	d.migrate()
+	return i, nil
+}
+
+type UnsupportedVersionError struct {
+	Version byte
+}
+
+func (e *UnsupportedVersionError) Error() string {
+	if version(e.Version) > currentDataVersion {
+		return fmt.Sprintf(
+			"file format version %d is newer than the latest supported version %d, please upgrade acci-ping to read this file",
+			e.Version,
+			currentDataVersion,
+		)
+	}
+	return fmt.Sprintf("invalid file format version %d, the file may be corrupt", e.Version)
 }
 
 func (d *Data) byteLen() int {
 	return idLen + // Identifier
 		1 + // Version
 		int64Len + // TotalCount
+		d.Rates.byteLen() +
 		d.Runs.byteLen() +
 		d.Header.byteLen() +
 		d.Network.byteLen() +

@@ -8,7 +8,6 @@ package graph
 
 import (
 	"fmt"
-	"log/slog"
 
 	"github.com/Lexer747/acci-ping/graph/data"
 	"github.com/Lexer747/acci-ping/graph/gradient"
@@ -110,7 +109,7 @@ func (dw *drawWindow) draw(toWrite, toWriteGradient, toWriteDropped *bytes.Concu
 		case point.shouldDraw(gradientType):
 			toWriteGradient.WriteString(ansi.CursorPosition(c.y, c.x) + point.solution.Draw())
 		default:
-			dw.checkf(false, "failed to draw point: %+v", point)
+			check.Failf(dw.debugStrict, "failed to draw point: %+v", point)
 		}
 	}
 	// If these are drawn indeterministically then we will get shimmer as labels may be fighting for Z-Preference
@@ -216,7 +215,9 @@ func (dw *drawWindow) addDroppedBar(x, height int, filler bool) {
 }
 
 func (dw *drawWindow) add(x, y int, label bool) {
-	dw.checkf(x > 0 && y > 0, "(x, y): {%d, %d} being added to draw window out of bounds", x, y)
+	if !check.Ensure(x > 0 && y > 0) {
+		check.Failf(dw.debugStrict, "(x, y): {%d, %d} being added to draw window out of bounds", x, y)
+	}
 	c := coords{x, y}
 	if drawData, found := dw.cache[c]; found {
 		if drawData.isLabel {
@@ -234,14 +235,6 @@ func (dw *drawWindow) add(x, y int, label bool) {
 			pingCount: 1,
 			isLabel:   label,
 		}
-	}
-}
-
-func (dw *drawWindow) checkf(shouldBeTrue bool, format string, a ...any) {
-	if dw.debugStrict {
-		check.Checkf(shouldBeTrue, format, a...)
-	} else if !shouldBeTrue {
-		slog.Error("check failed: " + fmt.Sprintf(format, a...))
 	}
 }
 

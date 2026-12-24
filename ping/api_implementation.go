@@ -8,7 +8,6 @@ package ping
 
 import (
 	"context"
-	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -40,7 +39,6 @@ func (p *Ping) startChannel(
 		defer closer()
 		var seq uint16
 		buffer := make([]byte, 255)
-		var errorDuringLoop bool
 		for {
 			timestamp := time.Now()
 
@@ -56,7 +54,9 @@ func (p *Ping) startChannel(
 				return
 			}
 
-			if errorDuringLoop = p.pingOnChannel(ctx, timestamp, ip, seq, client, buffer); errorDuringLoop {
+			result := p.pingOnce(ctx, timestamp, ip, seq, buffer)
+			client <- p.rate.addTo(result)
+			if result.InternalErr != nil || result.Data.Dropped() {
 				// Keep track of this address as maybe being unreliable
 				p.addresses.Dropped(ip)
 			}
@@ -69,8 +69,8 @@ func (p *Ping) startChannel(
 				if rateLimit != nil {
 					rateLimit.Stop()
 				}
-				timeout := newSpeed.Delta(p.ratelimitTime)
-				rateLimit = p.buildRateLimitingDur(timeout)
+				p.rate.change(newSpeed)
+				rateLimit = p.rate.ticker()
 				// receiving input on this channel shouldn't trigger another network request
 				goto WAITING
 			default:
@@ -82,26 +82,6 @@ func (p *Ping) startChannel(
 		}
 	}
 	go run()
-}
-
-func (p *Ping) buildRateLimiting(pingsPerMinute PingsPerMinute) *time.Ticker {
-	return p.buildRateLimitingDur(PingsPerMinuteToDuration(pingsPerMinute))
-}
-func (p *Ping) buildRateLimitingDur(timeout time.Duration) *time.Ticker {
-	initial := 500 * time.Millisecond
-	var rateLimit *time.Ticker
-	// Zero is the sentinel, go as fast as possible
-	if timeout > 0 {
-		actual := max(min(initial, timeout), 500*time.Millisecond)
-		rateLimit = time.NewTicker(timeout)
-		p.ratelimitTime = timeout
-		slog.Debug("Setting new timeout and ratelimiter", "initial", initial, "actualDur", actual, "rateLimit", timeout)
-		initial = actual
-	} else {
-		slog.Debug("Setting new timeout and ratelimiter", "initial", initial, "rateLimit", "none")
-	}
-	p.timeout = initial
-	return rateLimit
 }
 
 func internalErr(IP net.IP, Timestamp time.Time, err error) PingResults {
@@ -133,59 +113,50 @@ func goodPacket(IP net.IP, Duration time.Duration, Timestamp time.Time) PingResu
 	}
 }
 
-// pingOnChannel performs a single ping to the already discovered IP, using the buffer as a scratch buffer,
-// and writes ALL results to the channel (including errors). It self limits it's execution if it was called
-// too recently compared to the desired rate.
-func (p *Ping) pingOnChannel(
+// pingOnce performs a single ping to the already discovered IP, using the buffer as a scratch buffer. All
+// errors are part of the result.
+func (p *Ping) pingOnce(
 	ctx context.Context,
 	timestamp time.Time,
 	selected *addr,
 	seq uint16,
-	client chan<- PingResults,
 	buffer []byte,
-) bool {
+) PingResults {
 	// Can gain some speed here by not remaking this each time, only to change the sequence number.
 	raw, err := p.makeOutgoingPacket(seq)
 	if err != nil {
-		client <- internalErr(selected.ip, timestamp, err)
-		return true
+		return internalErr(selected.ip, timestamp, err)
 	}
 
 	// Actually write the echo request onto the connection:
 	err = p.writeEcho(selected, raw)
 	if err != nil {
-		client <- internalErr(selected.ip, timestamp, err)
-		return true
+		return internalErr(selected.ip, timestamp, err)
 	}
 	begin := time.Now()
 	n, err := p.pingRead(ctx, begin.Add(p.timeout), buffer)
 	duration := time.Since(begin)
 	var timeout pingTimeout
 	if err != nil && errors.As(err, &timeout) {
-		client <- packetLoss(selected.ip, timestamp, Timeout)
-		return true
+		return packetLoss(selected.ip, timestamp, Timeout)
 	} else if err != nil {
-		client <- internalErr(selected.ip, timestamp, errors.Wrapf(err, "couldn't read packet from %q", p.currentURL))
-		return true
+		return internalErr(selected.ip, timestamp, errors.Wrapf(err, "couldn't read packet from %q", p.currentURL))
 	}
 	received, err := icmp.ParseMessage(protocolICMP, buffer[:n])
 	if err != nil {
-		client <- internalErr(selected.ip, timestamp, errors.Wrapf(err, "couldn't parse raw packet from %q, %+v", p.currentURL, received))
-		return true
+		err = errors.Wrapf(err, "couldn't parse raw packet from %q, %+v", p.currentURL, received)
+		return internalErr(selected.ip, timestamp, err)
 	}
 	body, ok := received.Body.(*icmp.Echo)
 	if !ok {
-		client <- internalErr(selected.ip, timestamp, errors.Wrapf(err, "couldn't parse body from %q, %+v", p.currentURL, received))
-		return true
+		return internalErr(selected.ip, timestamp, errors.Errorf("couldn't parse body from %q, %+v", p.currentURL, received))
 	}
 	// Clear the buffer for next packet
 	defer bytes.Clear(buffer, n)
 	if body.Seq == int(seq) && received.Type == p.echoReply {
-		client <- goodPacket(selected.ip, duration, timestamp)
-		return false
+		return goodPacket(selected.ip, duration, timestamp)
 	} else {
-		client <- packetLoss(selected.ip, timestamp, BadResponse)
-		return true
+		return packetLoss(selected.ip, timestamp, BadResponse)
 	}
 }
 

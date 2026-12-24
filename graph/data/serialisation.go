@@ -1,6 +1,6 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2024-2025 Lexer747
+// Copyright 2024-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -53,6 +53,7 @@ var _ Compact = (&DataIndexes{}) // data_indexes_compact.go
 var _ Compact = (&Data{})        // data_compact.go
 var _ Compact = (&Header{})      // header_compact.go
 var _ Compact = (&Network{})     // network_compact.go
+var _ Compact = (&Rates{})       // rates_compact.go
 var _ Compact = (&Runs{})        // runs_compact.go
 var _ Compact = (&Run{})         // run_compact.go
 var _ Compact = (&Stats{})       // stats_compact.go
@@ -72,6 +73,7 @@ const (
 	DataID     Identifier = 5
 	NetworkID  Identifier = 6
 	RunsID     Identifier = 7
+	RatesID    Identifier = 8
 
 	_ Identifier = 0xff
 )
@@ -82,6 +84,79 @@ const (
 // phase, then it's second phase is to write the variable length data. This allows the reader to be more
 // simple and efficient as it can read all the sizes before consuming all the bytes.
 type phasedWrite = func(ret []byte) int
+
+// Note version"4" here corresponds to the literal 4 of [version], every time a new version is added a
+// corresponding function should be created.
+func (d *Data) readVersion4(i int, input []byte) (int, error) {
+	insertOrderLen := 0
+	i += readLen(input[i:], &insertOrderLen)
+	i += readInt64(input[i:], &d.TotalCount)
+	networkHeaderReader, networkDataReader := d.Network.twoPhaseRead()
+	var IPsLen, blockIndexesLen int
+	n, err := networkHeaderReader(input[i:], &IPsLen, &blockIndexesLen)
+	if err != nil {
+		return i, errors.Wrap(err, "while reading compact Data")
+	}
+	i += n
+	// drop block header len, we know it's fixed until new versions are introduced
+	i += readInt(input[i:], &n)
+	blockLen := 0
+	i += readLen(input[i:], &blockLen)
+	d.Blocks = make([]*Block, blockLen)
+	blockSizes := make([]*int, blockLen)
+	blockReads := make([]blockRead, blockLen)
+	for index := range blockLen {
+		d.Blocks[index] = &Block{}
+		blockSizes[index] = new(int)
+		header, data := d.Blocks[index].twoPhaseRead()
+		n, err := header(input[i:], blockSizes[index])
+		if err != nil {
+			return i, errors.Wrap(err, "while reading compact Data")
+		}
+		i += n
+		blockReads[index] = data
+	}
+	URLLen := 0
+	i += readLen(input[i:], &URLLen)
+	if d.Runs == nil {
+		d.Runs = &Runs{}
+	}
+	n, err = d.Runs.fromCompact(input[i:], d.PingsMeta)
+	if err != nil {
+		return i, errors.Wrap(err, "while reading compact Data")
+	}
+	i += n
+	n, err = d.Header.FromCompact(input[i:])
+	if err != nil {
+		return i, errors.Wrap(err, "while reading compact Data")
+	}
+	i += n
+	ratesHeaderReader, ratesDataReader := d.Rates.twoPhaseRead()
+	ratesLen := 0
+	n, err = ratesHeaderReader(input[i:], &ratesLen)
+	if err != nil {
+		return i, errors.Wrap(err, "while reading compact Data")
+	}
+	i += n
+
+	// Phase 2 read the variable sized data
+	d.InsertOrder = make([]DataIndexes, insertOrderLen)
+	for index := range d.InsertOrder {
+		insert := &d.InsertOrder[index]
+		n, err := insert.FromCompact(input[i:])
+		if err != nil {
+			return i, errors.Wrap(err, "while reading compact Data")
+		}
+		i += n
+	}
+	i += networkDataReader(input[i:], IPsLen, blockIndexesLen)
+	for index, blockData := range blockReads {
+		i += blockData(input[i:], *blockSizes[index])
+	}
+	i += readString(input[i:], &d.URL, URLLen)
+	i += ratesDataReader(input[i:], ratesLen)
+	return i, nil
+}
 
 // Note version"2" here corresponds to the literal 2 of [version], every time a new version is added a
 // corresponding function should be created.
@@ -237,6 +312,7 @@ const (
 	dataIndexesLen   = intLen + intLen
 	runLen           = int64Len + uint64Len + uint64Len
 	runsLen          = idLen + runLen + runLen
+	rateChangeLen    = int64Len + timeDurationLen + 1
 )
 
 // sliceLenCompact works out the dynamic size for all items in a slice.

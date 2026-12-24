@@ -26,6 +26,7 @@ type Data struct {
 	URL         string
 	InsertOrder []DataIndexes
 	Blocks      []*Block
+	Rates       Rates
 	TotalCount  int64
 	PingsMeta   version
 }
@@ -45,6 +46,7 @@ func newVersionedData(URL string, v version) *Data {
 		Network:     &Network{IPs: []net.IP{}, BlockIndexes: []int{}, curBlockIndex: 0},
 		InsertOrder: []DataIndexes{},
 		Blocks:      []*Block{},
+		Rates:       Rates{},
 		TotalCount:  0,
 		Runs:        &Runs{GoodPackets: &Run{}, DroppedPackets: &Run{}},
 		PingsMeta:   v,
@@ -61,6 +63,7 @@ func (d *Data) AddPoint(p ping.PingResults) {
 	rawIndex := curBlock.AddPoint(p.Data)
 	d.Header.AddPoint(p.Data)
 	d.Runs.AddPoint(d.TotalCount, p.Data)
+	d.Rates.add(d.TotalCount, p)
 	d.TotalCount++
 	d.InsertOrder = append(d.InsertOrder, DataIndexes{
 		BlockIndex: blockIndex,
@@ -77,11 +80,16 @@ func (d *Data) GetFull(index int64) ping.PingResults {
 	dataPoint := d.Blocks[this.BlockIndex].Raw[this.RawIndex]
 	i := slices.Index(d.Network.BlockIndexes, this.BlockIndex)
 	ip := d.Network.IPs[i]
-	return ping.PingResults{
+	ret := ping.PingResults{
 		Data: dataPoint,
 		IP:   ip,
 	}
+	// We don't store the rate per ping because it would be very wasteful, instead we index the rates in a
+	// table which only stores the indexes at which the rate changes.
+	d.Rates.setRate(index, &ret)
+	return ret
 }
+
 func (d *Data) End(index int64) bool {
 	return int(index) == len(d.InsertOrder)
 }
@@ -462,6 +470,8 @@ func (s *Stats) PickString(remainingSpace int) string {
 	switch {
 	case remainingSpace > 100:
 		return s.longString()
+	case remainingSpace > 92 && s.PacketsDropped == 0:
+		return s.longString()
 	case remainingSpace > 80 && s.PacketsDropped > 0:
 		return s.mediumString()
 	case remainingSpace > 55 && s.PacketsDropped == 0:
@@ -470,8 +480,12 @@ func (s *Stats) PickString(remainingSpace int) string {
 		return s.shortString()
 	case remainingSpace > 45 && s.PacketsDropped == 0:
 		return s.shortString()
-	case remainingSpace > 10:
+	case remainingSpace > 44 && s.PacketsDropped > 0:
 		return s.superShortString()
+	case remainingSpace > 36 && s.PacketsDropped == 0:
+		return s.superShortString()
+	case remainingSpace > 25:
+		return s.tinyString()
 	default:
 		return ""
 	}
@@ -504,6 +518,12 @@ func (s *Stats) packetLoss(b *strings.Builder, prefix string) {
 			fmt.Fprintf(b, " | %s%.1f%%", prefix, percent)
 		}
 	}
+}
+
+func (s *Stats) tinyString() string {
+	return fmt.Sprintf("\u03BC %s | \u03C3 %s",
+		stringFloatTime(numeric.RoundToNearestSigFig(s.Mean, 4)),
+		stringFloatTime(numeric.RoundToNearestSigFig(s.StandardDeviation, 4)))
 }
 
 func (s *Stats) superShortString() string {
@@ -551,6 +571,8 @@ const (
 	noRuns version = iota + 1
 	// ping files which come from commit 54a4f5f1bebd4695624262836248f80b9904cadd to current (as of writing)
 	runsWithNoIndex
+	// ping files which come from commit e2eb81473cd454159ac369f1501bae25ba98af60 or earlier
+	noRates
 	// reserved as the moving end-cap. Keep this name when you add a new version, ensure [Data.write] produces
 	// the correct output for this version and that a new readVersion[N-1] is added.
 	currentDataVersion
@@ -570,6 +592,8 @@ func (d *Data) migrate() {
 				p := d.Get(i)
 				d.Runs.AddPoint(i, p)
 			}
+		case noRates:
+			d.Rates = inferRates(d)
 		case currentDataVersion:
 			return
 		}

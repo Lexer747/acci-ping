@@ -29,6 +29,7 @@ import (
 	"github.com/Lexer747/acci-ping/utils/channels"
 	"github.com/Lexer747/acci-ping/utils/errors"
 	"github.com/Lexer747/acci-ping/utils/exit"
+	"github.com/Lexer747/acci-ping/utils/timing"
 )
 
 type Application struct {
@@ -44,6 +45,8 @@ type Application struct {
 	errorChannel      chan error
 	graphControlPlane chan graph.Control
 	speedChange       chan<- ping.Speed
+
+	startup *timing.Stages
 }
 
 func (app *Application) Run(
@@ -62,6 +65,7 @@ func (app *Application) Run(
 		var err error
 		fileData, err = duplicateData(app.toUpdate)
 		exit.OnError(err)
+		app.startup.Done("duplicateData")
 	} else {
 		// We don't need to duplicate the channel since we are not writing anything to a file
 		graphChannel = channel
@@ -94,6 +98,8 @@ func (app *Application) Run(
 			Data:           existingData,
 		},
 	)
+	app.startup.Done("newGraph")
+	app.startup.Log("startup", "file", *app.config.filePath)
 	_ = app.g.Term.ClearScreen(terminal.UpdateSizeAndMoveHome)
 
 	if *app.config.testErrorListener {
@@ -148,6 +154,7 @@ func (app *Application) Run(
 }
 
 func (app *Application) Init(ctx context.Context, c Config) (<-chan ping.PingResults, *data.Data) {
+	app.startup = timing.Start()
 	app.config = c
 	app.errorChannel = make(chan error)
 	app.graphControlPlane = make(chan graph.Control)
@@ -156,6 +163,7 @@ func (app *Application) Init(ctx context.Context, c Config) (<-chan ping.PingRes
 	var err error
 	app.term, err = makeTerminal(c.debuggingTermSize)
 	exit.OnError(err) // If we can't open the terminal for any reason we reasonably can't do anything this program offers.
+	app.startup.Done("terminal")
 
 	var existingData *data.Data
 	if *c.filePath != "" {
@@ -163,6 +171,7 @@ func (app *Application) Init(ctx context.Context, c Config) (<-chan ping.PingRes
 	} else {
 		existingData = data.NewData(*c.url)
 	}
+	app.startup.Done("loadFile")
 
 	channel, speedChange, err := p.CreateFlexibleChannel(
 		ctx,
@@ -174,8 +183,10 @@ func (app *Application) Init(ctx context.Context, c Config) (<-chan ping.PingRes
 	// wrapped and retried by this channel, other errors imply some larger problem
 	exit.OnError(err)
 	app.speedChange = speedChange
+	app.startup.Done("network")
 	err = application.LoadTheme(*c.theme, app.term)
 	appThemeStartUp()
+	app.startup.Done("theme")
 	go func() { app.errorChannel <- err }()
 
 	return channel, existingData

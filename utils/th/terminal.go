@@ -1,6 +1,6 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2024-2025 Lexer747
+// Copyright 2024-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -97,8 +97,8 @@ func (f *TestFile) Write(p []byte) (n int, err error) {
 	return len(p), nil
 }
 
-func (f *TestFile) WriteCtrlC(t *testing.T) {
-	t.Helper()
+func (f *TestFile) WriteCtrlC(tb testing.TB) {
+	tb.Helper()
 	_, err := f.Write([]byte("\x03"))
-	assert.NilError(t, err)
+	assert.NilError(tb, err)
 }

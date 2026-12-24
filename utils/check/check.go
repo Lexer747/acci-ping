@@ -8,6 +8,7 @@ package check
 
 import (
 	"fmt"
+	"log/slog"
 	"reflect"
 )
 
@@ -30,11 +31,29 @@ func Check(shouldBeTrue bool, assertMsg string) {
 //		check.Checkf(i < len(items), "i:%d should never be larger than the number of items", i)
 //	}
 //
-// Checkf is a variant which will format the message according to normal go printf semantics.
+// Checkf is a variant which will format the message according to normal go printf semantics. The arguments
+// are always evaluated and allocated, even if the check passes, for hot loops use [Ensure] and [Failf].
 func Checkf(shouldBeTrue bool, format string, a ...any) {
 	if !shouldBeTrue {
 		panic("check failed: " + fmt.Sprintf(format, a...))
 	}
+}
+
+// Ensure verifies an invariant but doesn't panic or log when the invariant doesn't hold, that's deferred to
+// `Failf`. This is for hot loops to avoid allocating the args for `...any`
+func Ensure(shouldBeTrue bool) bool {
+	return shouldBeTrue
+}
+
+// Failf reports that a check has failed, see [Ensure]. When strict this will panic like [Checkf], otherwise
+// the failure is only logged and the program will continue. Formats the message according to normal go printf
+// semantics.
+func Failf(strict bool, format string, a ...any) {
+	msg := "check failed: " + fmt.Sprintf(format, a...)
+	if strict {
+		panic(msg)
+	}
+	slog.Error(msg)
 }
 
 // NotNil asserts that the given pointer is not nil, otherwise this is assumed to be an unrecoverable error

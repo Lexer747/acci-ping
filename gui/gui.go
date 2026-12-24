@@ -8,6 +8,7 @@ package gui
 
 import (
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/Lexer747/acci-ping/terminal"
@@ -201,13 +202,25 @@ func (a VerticalAlignment) String() string {
 }
 
 func (p PaintUpdate) String() string {
-	switch p {
-	case None:
+	if p == None {
 		return "None"
-	case Paint:
-		return "Paint"
-	case Invalidate:
-		return "Invalidate"
 	}
-	panic("exhaustive:enforce")
+	var b strings.Builder
+	if p&Paint != None {
+		writeFlag(&b, "Paint")
+	}
+	if p&Invalidate != None {
+		writeFlag(&b, "Invalidate")
+	}
+	if unknown := p &^ (Paint | Invalidate); unknown != None {
+		writeFlag(&b, "Unknown(0b"+strconv.FormatInt(int64(unknown), 2)+")")
+	}
+	return b.String()
+}
+
+func writeFlag(b *strings.Builder, name string) {
+	if b.Len() != 0 {
+		b.WriteString("|")
+	}
+	b.WriteString(name)
 }

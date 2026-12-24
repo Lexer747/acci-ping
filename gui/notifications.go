@@ -97,12 +97,12 @@ func (n *Notification[T]) insert(toShow T) int {
 // locklessRender writes the drawable to the buffer [b].
 func (n *Notification[T]) locklessRender(size terminal.Size, b *bytes.ConcurrentBuf) PaintUpdate {
 	ret := None
-	hasData := b.Len() != 0
+	// Anything previously drawn must be cleared, the new drawing may not cover the old one.
+	if b.Len() != 0 {
+		ret = ret | Invalidate
+	}
 	b.Reset()
 	if len(n.storage) == 0 {
-		if hasData {
-			ret = ret | Invalidate
-		}
 		return ret
 	}
 	toasts := n.orderToasts()

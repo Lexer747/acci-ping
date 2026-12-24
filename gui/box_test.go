@@ -29,7 +29,7 @@ import (
 // don't store every expected result for a few reasons:
 //
 //   - Generate too many permutations
-//   - Terminal wrapping makes some permutations consistent but pointless to manually expect.
+//   - Terminal wrapping makes some permutations consistent but pointless to manually inspect.
 func TestBox(t *testing.T) {
 	t.Parallel()
 	positions := generatePositions()
@@ -43,6 +43,7 @@ func TestBox(t *testing.T) {
 	// unique file name
 	texts := [][]string{
 		{"ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
+		{"Following", "Logarithmic"},
 		{"1", "12", "123", "1234"},
 		{"@ 1 @", "@ aaa @", "@ ... @", "@ www @"},
 		{
@@ -95,6 +96,26 @@ func TestBox(t *testing.T) {
 	// This does make A-B comparisons harder since now the test will not directly inform which configuration
 	// of parameters causes the error, but I'll cross that bridge when I come to it.
 	assertCorrectHash(t, "box_test/hashes", hashes)
+}
+
+// TestTopBoxStaysAtTheTop ensures that adding more lines to a top aligned box grows it downwards, instead of
+// moving the lines which were already there.
+func TestTopBoxStaysAtTheTop(t *testing.T) {
+	t.Parallel()
+	size := terminal.Size{Height: 10, Width: 40}
+	first := gui.Typography{ToPrint: "First", LenFromToPrint: true, Alignment: gui.Left}
+	second := gui.Typography{ToPrint: "Second", LenFromToPrint: true, Alignment: gui.Left}
+	for _, text := range [][]gui.Typography{{first}, {first, second}} {
+		box := gui.Box{
+			BoxText:  text,
+			Position: gui.Position{Vertical: gui.Top, Horizontal: gui.Left, Padding: gui.Padding{Right: 1}},
+			Style:    gui.NoBorder,
+		}
+		buffer := bytes.NewConcurrentBuf()
+		box.Draw(size, buffer)
+		frame := th.EmulateTerminal(buffer.String(), th.MakeBuffer(size), size, th.Panic)
+		assert.Assert(t, strings.Contains(frame[1], "First"), "with %d lines", len(text))
+	}
 }
 
 func assertCorrectHash(t *testing.T, file string, hashes []hash) {

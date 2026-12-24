@@ -79,7 +79,7 @@ func (b Box) position(size terminal.Size) boxPosition {
 		originY := size.Height / 2
 		ret.startY = originY - b.height(size)/2
 	case Top:
-		ret.startY = b.height(size)
+		ret.startY = 1
 	case Bottom:
 		ret.startY = size.Height - b.height(size)
 	}

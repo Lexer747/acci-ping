@@ -1,6 +1,6 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2025 Lexer747
+// Copyright 2025-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -79,4 +79,13 @@ func TestStateTrackingGui(t *testing.T) {
 	// Notice that we haven't acquired a new state after calling paint with the new flags
 	underTest.Drawn(stateBeforeInvalidate)
 	assert.Equal(t, underTest.GetState().ShouldInvalidate(), true, "invalidate is not be completed")
+}
+
+func TestPaintUpdateString(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, gui.None.String(), "None")
+	assert.Equal(t, gui.Paint.String(), "Paint")
+	assert.Equal(t, gui.Invalidate.String(), "Invalidate")
+	assert.Equal(t, (gui.Paint | gui.Invalidate).String(), "Paint|Invalidate")
+	assert.Equal(t, (gui.Paint | gui.PaintUpdate(0b100)).String(), "Paint|Unknown(0b100)")
 }

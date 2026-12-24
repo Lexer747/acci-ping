@@ -41,7 +41,7 @@ func (r *Rates) At(index int64) (RateChange, bool) {
 
 func (r *Rates) add(index int64, p ping.PingResults) {
 	switch p.RateEvent {
-	case ping.SessionStart, ping.SpeedChange:
+	case ping.SessionStart, ping.SpeedChange, ping.RateInferred:
 		*r = append(*r, RateChange{Index: index, Period: p.Period, Event: p.RateEvent})
 	case ping.RateUnknown, ping.RateUnchanged:
 	}

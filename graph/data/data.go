@@ -26,10 +26,9 @@ type Data struct {
 	URL         string
 	InsertOrder []DataIndexes
 	Blocks      []*Block
-	// TODO version and migration to store rates
-	Rates      Rates
-	TotalCount int64
-	PingsMeta  version
+	Rates       Rates
+	TotalCount  int64
+	PingsMeta   version
 }
 
 type DataIndexes struct {
@@ -47,6 +46,7 @@ func newVersionedData(URL string, v version) *Data {
 		Network:     &Network{IPs: []net.IP{}, BlockIndexes: []int{}, curBlockIndex: 0},
 		InsertOrder: []DataIndexes{},
 		Blocks:      []*Block{},
+		Rates:       Rates{},
 		TotalCount:  0,
 		Runs:        &Runs{GoodPackets: &Run{}, DroppedPackets: &Run{}},
 		PingsMeta:   v,
@@ -89,6 +89,7 @@ func (d *Data) GetFull(index int64) ping.PingResults {
 	d.Rates.setRate(index, &ret)
 	return ret
 }
+
 func (d *Data) End(index int64) bool {
 	return int(index) == len(d.InsertOrder)
 }
@@ -570,6 +571,8 @@ const (
 	noRuns version = iota + 1
 	// ping files which come from commit 54a4f5f1bebd4695624262836248f80b9904cadd to current (as of writing)
 	runsWithNoIndex
+	// ping files which come from commit e2eb81473cd454159ac369f1501bae25ba98af60 or earlier
+	noRates
 	// reserved as the moving end-cap. Keep this name when you add a new version, ensure [Data.write] produces
 	// the correct output for this version and that a new readVersion[N-1] is added.
 	currentDataVersion
@@ -589,6 +592,8 @@ func (d *Data) migrate() {
 				p := d.Get(i)
 				d.Runs.AddPoint(i, p)
 			}
+		case noRates:
+			d.Rates = inferRates(d)
 		case currentDataVersion:
 			return
 		}

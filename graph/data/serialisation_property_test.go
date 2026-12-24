@@ -200,6 +200,20 @@ func TestCompactRuns_Property(t *testing.T) {
 	})
 }
 
+func TestCompactRates_Property(t *testing.T) {
+	t.Parallel()
+	rapid.Check(t, func(t *rapid.T) {
+		var (
+			size = rapid.IntRange(1, maxSliceSize).Draw(t, "size")
+		)
+		testRates := &data.Rates{}
+		for i := range size {
+			*testRates = append(*testRates, drawRateChange(t, i))
+		}
+		testCompacter(t, testRates, &data.Rates{})
+	})
+}
+
 func TestCompactEmptyData_Property(t *testing.T) {
 	t.Parallel()
 	rapid.Check(t, func(t *rapid.T) {
@@ -226,21 +240,45 @@ func TestCompactData_Property(t *testing.T) {
 	})
 }
 
+func drawRateChange(t *rapid.T, i int) data.RateChange {
+	t.Helper()
+	index := rapid.Int64().Draw(t, fmt.Sprintf("rate index: %d", i))
+	return data.RateChange{Index: index, Period: drawPeriod(t, i), Event: drawRateEvent(t, i)}
+}
+
+func drawPeriod(t *rapid.T, i int) time.Duration {
+	t.Helper()
+	return time.Duration(rapid.Int64().Draw(t, fmt.Sprintf("rate period: %d", i)))
+}
+
+func drawRateEvent(t *rapid.T, i int) ping.RateEvent {
+	t.Helper()
+	return rapid.SampledFrom([]ping.RateEvent{
+		ping.RateUnknown, ping.RateUnchanged, ping.SessionStart, ping.SpeedChange, ping.RateInferred,
+	}).Draw(t, fmt.Sprintf("rate event: %d", i))
+}
+
 func drawPingResults(t *rapid.T, i int) ping.PingResults {
 	t.Helper()
 	ip := drawIP(t)
+	period := drawPeriod(t, i)
+	event := drawRateEvent(t, i)
 	if rapid.Bool().Draw(t, fmt.Sprintf("decision bool: %d", i)) {
 		ts := rapid.Int64Range(int64(i)*10, int64(i)*20).Draw(t, fmt.Sprintf("dropped timestamp: %d", i))
 		return ping.PingResults{
-			Data: ping.PingDataPoint{DropReason: ping.TestDrop, Timestamp: time.UnixMilli(ts)},
-			IP:   ip,
+			Data:      ping.PingDataPoint{DropReason: ping.TestDrop, Timestamp: time.UnixMilli(ts)},
+			IP:        ip,
+			Period:    period,
+			RateEvent: event,
 		}
 	} else {
 		d := rapid.Int().Draw(t, fmt.Sprintf("point duration: %d", i))
 		ts := rapid.Int64Range(int64(i)*10, int64(i)*20).Draw(t, fmt.Sprintf("point timestamp: %d", i))
 		return ping.PingResults{
-			Data: ping.PingDataPoint{Duration: time.Duration(d), Timestamp: time.UnixMilli(ts)},
-			IP:   ip,
+			Data:      ping.PingDataPoint{Duration: time.Duration(d), Timestamp: time.UnixMilli(ts)},
+			IP:        ip,
+			Period:    period,
+			RateEvent: event,
 		}
 	}
 }

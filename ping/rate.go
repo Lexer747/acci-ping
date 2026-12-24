@@ -18,7 +18,7 @@ const ReplyTimeout = 500 * time.Millisecond
 type RateEvent byte
 
 const (
-	// RateUnknown is the zero value, the [PingResults.Period] is meaningless. E.g. it was read from a file.
+	// RateUnknown is the zero value, the [PingResults.Period] is meaningless.
 	RateUnknown RateEvent = iota
 	// RateUnchanged means this ping used the same period as the one before it.
 	RateUnchanged
@@ -26,6 +26,8 @@ const (
 	SessionStart
 	// SpeedChange means this is the first ping after a [Speed] was received.
 	SpeedChange
+	// RateInferred means the period is a guess, based on when the pings were sent.
+	RateInferred
 )
 
 // rate is how often we are currently pinging.

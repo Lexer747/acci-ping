@@ -347,11 +347,15 @@ func titleRate(rates data.Rates) string {
 	if len(rates) == 0 {
 		return ""
 	}
-	period := rates[len(rates)-1].Period
-	if period == 0 {
+	current := rates[len(rates)-1]
+	switch {
+	case current.Event == ping.RateInferred:
+		return "" // Don't present a guess as if it was a fact
+	case current.Period == 0:
 		return " no limit"
+	default:
+		return " every " + current.Period.String()
 	}
-	return " every " + period.String()
 }
 
 // withoutGUI knows how to composite the parts of a frame and the spinner, returning a lambda which will draw

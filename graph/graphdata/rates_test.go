@@ -128,6 +128,33 @@ func TestRates_Sessions(t *testing.T) {
 	)
 }
 
+func TestRates_DNS(t *testing.T) {
+	t.Parallel()
+	t.Run("Slow DNS failures",
+		RateTest{
+			Seed: 10,
+			Segments: []RateSegment{
+				{Count: 60, Period: time.Second, Event: ping.SessionStart},
+				{Count: 1, Period: time.Second, Event: ping.RateUnchanged, DropReason: ping.DNSFailure},
+				{Count: 3, Period: time.Second, Gap: 10 * time.Second, Event: ping.RateUnchanged, DropReason: ping.DNSFailure},
+				{Count: 60, Period: time.Second, Delay: 14 * time.Second, Event: ping.RateUnchanged},
+			},
+			ExpectedSpanCounts: []int{124},
+		}.Run,
+	)
+	t.Run("Computer went to sleep during a DNS failure",
+		RateTest{
+			Seed: 11,
+			Segments: []RateSegment{
+				{Count: 60, Period: time.Second, Event: ping.SessionStart},
+				{Count: 1, Period: time.Second, Event: ping.RateUnchanged, DropReason: ping.DNSFailure},
+				{Count: 60, Period: time.Second, Delay: time.Hour, Event: ping.RateUnchanged},
+			},
+			ExpectedSpanCounts: []int{61, 60},
+		}.Run,
+	)
+}
+
 // RateSegment is many pings which were all sent at the same rate.
 type RateSegment struct {
 	// Count is the number of pings in this segment.
@@ -140,6 +167,8 @@ type RateSegment struct {
 	Delay time.Duration
 	// Event is only for the first ping.
 	Event ping.RateEvent
+	// DropReason is for every ping in this segment.
+	DropReason ping.Dropped
 }
 
 type RateTest struct {
@@ -178,7 +207,11 @@ func (test RateTest) points() []ping.PingResults {
 			// A real ticker is never perfect, without this there would be no variance in the gaps.
 			jitter := time.Duration(rng.Float64() * float64(5*time.Millisecond))
 			points = append(points, ping.PingResults{
-				Data:      ping.PingDataPoint{Timestamp: timestamp.Add(jitter), Duration: time.Millisecond},
+				Data: ping.PingDataPoint{
+					Timestamp:  timestamp.Add(jitter),
+					Duration:   time.Millisecond,
+					DropReason: segment.DropReason,
+				},
 				Period:    segment.Period,
 				RateEvent: event,
 			})

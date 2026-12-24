@@ -264,7 +264,11 @@ func (si *SpanInfo) addPointWithRate(p ping.PingDataPoint, index int64, rate dat
 	// Even within a session we could stop pinging for a long time, e.g. the computer went to sleep. A ping
 	// can't be late until it's had the time to be dropped, hence the timeout is the smallest gap we
 	// consider.
-	if p.Timestamp.Sub(si.LastPoint.Timestamp) > allowedMissedPings*max(rate.Period, ping.ReplyTimeout) {
+	expected := max(rate.Period, ping.ReplyTimeout)
+	if si.LastPoint.DropReason == ping.DNSFailure {
+		expected = max(expected, slowDNSFailure)
+	}
+	if p.Timestamp.Sub(si.LastPoint.Timestamp) > allowedMissedPings*expected {
 		return true
 	}
 	si.add(p, index)
@@ -272,6 +276,10 @@ func (si *SpanInfo) addPointWithRate(p ping.PingDataPoint, index int64, rate dat
 }
 
 const allowedMissedPings = 4
+
+// DNS failure can be OS level timeout which is an independent variable compared to other timeouts and rates.
+const slowDNSFailure = 15 * time.Second
+
 const allowedStandardDeviations = 4.0
 const allowedDroppedStandardDeviations = 9.0
 const allowedMeanWhenTwoPoints = 7.0

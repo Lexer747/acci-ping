@@ -1,29 +1,91 @@
-_acci-ping()
+# This file is sourced by bash (3.2 or later, which is what macOS has) and zsh, so has to be valid in both.
+
+# Sets $COMPREPLY to the suggestions and $kind to the type of suggestions, both should be local to the caller.
+_acci-ping_suggest()
 {
-    # $1               # the program as it was typed, which may be a path
-    # $COMP_LINE       # the current command line
-    # $COMP_POINT      # the position of the cursor in COMP_LINE
-    # $COMP_WORDBREAKS # the characters, as well as spaces, which bash uses to split words
+    # $1 # the program as it was typed, which may be a path
+    # $2 # the characters, as well as spaces, which the shell uses to split words
+    # $3 # the current command line up to the cursor
 
     # Run the same program which is being completed, unless it's something we can't run (e.g. an alias).
     local program="${1/#\~\//$HOME/}"
-    type -P -- "$program" > /dev/null || program=acci-ping
+    if [[ -n $ZSH_VERSION ]]; then
+        whence -p -- "$program" > /dev/null || program=acci-ping
+    else
+        type -P -- "$program" > /dev/null || program=acci-ping
+    fi
 
     COMPREPLY=()
-    local kind line
+    local line
     # The hash is just the sha256 of `autoCompleteString`, it's incredibly unlikely to clash with a real argument.
+    # Use `command` to skip any function which wraps the program.
     # The program prints the kind of suggestions and then one suggestion per line.
     {
         read -r kind
         while IFS= read -r line; do
             COMPREPLY+=("$line")
         done
-    } < <("$program" b2827fc8fc8c8267cb15f5a925de7e4712aa04ef2fbd43458326b595d66a36d9 "$COMP_WORDBREAKS" "${COMP_LINE:0:COMP_POINT}" 2> /dev/null)
+    } < <(command "$program" b2827fc8fc8c8267cb15f5a925de7e4712aa04ef2fbd43458326b595d66a36d9 "$2" "$3" 2> /dev/null)
+}
+
+_acci-ping()
+{
+    # $1               # the program as it was typed, which may be a path
+    # $COMP_LINE       # the current command line
+    # $COMP_POINT      # the position of the cursor in COMP_LINE
+    # $COMP_WORDBREAKS # the characters, as well as spaces, which bash uses to split words
+    local kind
+    _acci-ping_suggest "$1" "$COMP_WORDBREAKS" "${COMP_LINE:0:COMP_POINT}"
 
     if [[ $kind == filenames ]]; then
         # Let bash escape any spaces and add a slash to folders.
         compopt -o filenames 2> /dev/null
+        # Keep the order from the program, files are before folders. Separate because it needs bash 4.4, older
+        # versions sort alphabetically.
+        compopt -o nosort 2> /dev/null
     fi
 }
-complete -F _acci-ping acci-ping
-# sudo cp ./cmd/tab_completion/acci-ping /etc/bash_completion.d/acci-ping && source ~/.bashrc
+
+_acci-ping_zsh()
+{
+    # $words   # all the words of the current command, as they were typed
+    # $CURRENT # the index of the word being completed
+    # $PREFIX  # the part of the current word before the cursor, any opening quote is in $QIPREFIX instead
+    local kind suggestion
+    local -a COMPREPLY files folders foldersWithSlash
+    _acci-ping_suggest "${words[1]}" "=" "${words[*]:0:$((CURRENT - 1))} $IPREFIX$QIPREFIX$PREFIX"
+
+    # The suggestions don't include anything before the '='.
+    compset -P '*='
+    if [[ $kind != filenames ]]; then
+        compadd -- "${COMPREPLY[@]}"
+        return
+    fi
+    # Only complete the last part of a path, otherwise zsh escapes a leading '~'.
+    compset -P '*/'
+    for suggestion in "${COMPREPLY[@]}"; do
+        if [[ -d "${suggestion/#\~\//$HOME/}" ]]; then
+            folders+=("${suggestion##*/}")
+            foldersWithSlash+=("${suggestion##*/}/")
+        else
+            files+=("${suggestion##*/}")
+        fi
+    done
+    # Each -V is an unsorted group, so files are shown before folders.
+    compadd -V files -- "${files[@]}"
+    compadd -V folders -d foldersWithSlash -q -S / -- "${folders[@]}"
+}
+
+if [[ -n $ZSH_VERSION ]]; then
+    # The completion system is optional in zsh, only start it if the user's config hasn't already.
+    type compdef > /dev/null 2>&1 || { autoload -Uz compinit && compinit -i; }
+    compdef _acci-ping_zsh acci-ping
+elif type compopt > /dev/null 2>&1; then
+    complete -F _acci-ping acci-ping
+else
+    # macOS has bash 3.2 which doesn't have compopt, so the option can't depend on the suggestions. The downside is
+    # that a subcommand also gets a slash if there's a folder with the same name.
+    complete -o filenames -F _acci-ping acci-ping
+fi
+# bash: sudo cp ./cmd/tab_completion/acci-ping /etc/bash_completion.d/acci-ping && source ~/.bashrc
+# zsh, or bash on macOS: copy this file anywhere and `source` it from ~/.zshrc or ~/.bash_profile

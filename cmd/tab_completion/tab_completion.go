@@ -179,7 +179,7 @@ func flagValues(fs *tabflags.FlagSet, name, prefix, value string) (suggestions, 
 
 // getLocalOptions searches for the possible continuations of the path [cur], which is relative to the working
 // dir. The continuations depend on the parameters passed, see [tabflags.Wants] and for files, further
-// filtered by the file extension.
+// filtered by the file extension (if there is one). If files are wanted they are returned before any folders.
 func getLocalOptions(wants tabflags.Wants, fileExt, cur string) ([]string, error) {
 	if !wants.WantsFolderOrFile() {
 		return nil, nil
@@ -191,31 +191,25 @@ func getLocalOptions(wants tabflags.Wants, fileExt, cur string) ([]string, error
 		return nil, err
 	}
 
-	wantsFolder := wants.IsSet(tabflags.Folder)
-	wantsAnything := fileExt == "" && !wantsFolder
-	var files []string
+	wantsFile := wants.IsSet(tabflags.File)
+	var files, folders []string
 	for _, entry := range entries {
 		name := entry.Name()
 		if !strings.HasPrefix(name, namePrefix) {
 			continue
 		}
-		var include bool
+		// Suggestions replace the whole word so add back the folder. [filepath.Join] would change what the user
+		// typed, e.g. removing a leading "./".
+		suggestion := dir + name
 		switch {
-		case wantsAnything:
-			include = true
-		case wantsFolder && entry.IsDir():
-			include = true
-		default:
-			// Without an extension only folders are wanted, so don't match files which have no extension.
-			include = fileExt != "" && filepath.Ext(name) == fileExt
-		}
-		if include {
-			// Suggestions replace the whole word so add back the folder. [filepath.Join] would change what the
-			// user typed, e.g. removing a leading "./".
-			files = append(files, dir+name)
+		case entry.IsDir():
+			// Always suggested, even if only a file is wanted it may be inside this folder.
+			folders = append(folders, suggestion)
+		case wantsFile && (fileExt == "" || filepath.Ext(name) == fileExt):
+			files = append(files, suggestion)
 		}
 	}
-	return files, nil
+	return slices.Concat(files, folders), nil
 }
 
 // readDir reads a folder as typed by the user, so it may be empty for the working dir or start with a '~'.

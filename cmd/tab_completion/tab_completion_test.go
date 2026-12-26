@@ -7,6 +7,7 @@
 package tabcompletion_test
 
 import (
+	"context"
 	"flag"
 	"os"
 	"os/exec"
@@ -15,17 +16,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	acciping "github.com/Lexer747/acci-ping/cmd/subcommands/acci-ping"
 	"github.com/Lexer747/acci-ping/cmd/subcommands/drawframe"
 	"github.com/Lexer747/acci-ping/cmd/tab_completion/tabflags"
 	"github.com/Lexer747/acci-ping/gui/themes"
+	"github.com/Lexer747/acci-ping/utils/env"
 	"github.com/Lexer747/acci-ping/utils/sliceutils"
 	"gotest.tools/v3/assert"
 )
 
-// TestTabCompletion runs the real bash script against the real program, in a temporary folder.
+// TestTabCompletion runs the real script against the real program, in a temporary folder. The shell is chosen by
+// [env.TAB_COMPLETION_SHELL].
 //
 //nolint:goconst // constants are not desirable here
 func TestTabCompletion(t *testing.T) {
@@ -37,10 +42,15 @@ func TestTabCompletion(t *testing.T) {
 		actual, _ := runScript(t, workDir, program, typed)
 		return actual
 	}
+	insertDir := makeWorkDir(t, "my cap.pings", "caps/t.json", "a folder/x.pings")
+	insert := func(t *testing.T, typed string) string {
+		t.Helper()
+		return insertedText(t, insertDir, program, typed)
+	}
 	acciPingFlags := nonDebugFlags(acciping.GetFlags(nil).FlagSet)
 	drawframeFlags := nonDebugFlags(drawframe.GetFlags(nil).FlagSet)
 	drawframeFiles := []string{"a.pings", "b.pings", "caps"}
-	themeChoices := slices.Concat(themes.GetBuiltInNames(), []string{"mine.json"})
+	themeChoices := slices.Concat(themes.GetBuiltInNames(), []string{"mine.json", "caps"})
 
 	t.Run("<tab>", func(t *testing.T) {
 		t.Parallel()
@@ -86,14 +96,12 @@ func TestTabCompletion(t *testing.T) {
 	})
 	t.Run("start -theme c", func(t *testing.T) {
 		t.Parallel()
-		assertEqual(t, run(t, "acci-ping -theme c"), []string{"complex"})
+		assertEqual(t, run(t, "acci-ping -theme c"), []string{"complex", "caps"})
 	})
 	t.Run("-<tab> drawframe", func(t *testing.T) {
 		t.Parallel()
 		assertEqual(t, run(t, "acci-ping -| drawframe"), acciPingFlags)
 	})
-
-	// The remaining tests assert the correct behaviour for known bugs, each one fails until the bug is fixed.
 
 	// Bug 1: bash splits words on '=' and ':' as well as spaces.
 	t.Run("-theme=<tab>", func(t *testing.T) {
@@ -139,6 +147,74 @@ func TestTabCompletion(t *testing.T) {
 		t.Parallel()
 		assertEqual(t, run(t, "acci-ping -theme caps/"), []string{"caps/t.json"})
 	})
+	// Folders are suggested even when only a file is wanted, otherwise the files inside can't be reached.
+	t.Run("-theme ca", func(t *testing.T) {
+		t.Parallel()
+		assertEqual(t, run(t, "acci-ping -theme ca"), []string{"caps"})
+	})
+	t.Run("-theme=ca", func(t *testing.T) {
+		t.Parallel()
+		assertEqual(t, run(t, "acci-ping -theme=ca"), []string{"caps"})
+	})
+	t.Run("-file ca", func(t *testing.T) {
+		t.Parallel()
+		assertEqual(t, run(t, "acci-ping -file ca"), []string{"caps"})
+	})
+	t.Run("rawdata ca", func(t *testing.T) {
+		t.Parallel()
+		assertEqual(t, run(t, "acci-ping rawdata ca"), []string{"caps"})
+	})
+	t.Run("files before folders", func(t *testing.T) {
+		t.Parallel()
+		// Not [assertEqual] because the order matters.
+		actual, _ := runScript(t, makeWorkDir(t, "a/x.pings", "b.pings", "c/x.pings", "d.pings"), program, "acci-ping rawdata -- ")
+		assert.DeepEqual(t, actual, []string{"b.pings", "d.pings", "a", "c"})
+	})
+	// The shell escapes the suggestion and adds a space or slash after it.
+	t.Run("insert drawframe", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, insert(t, "acci-ping draw"), "acci-ping drawframe ")
+	})
+	t.Run("insert -theme ca", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, insert(t, "acci-ping -theme ca"), "acci-ping -theme caps/")
+	})
+	t.Run("insert -theme=ca", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, insert(t, "acci-ping -theme=ca"), "acci-ping -theme=caps/")
+	})
+	t.Run("insert -theme=da", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, insert(t, "acci-ping -theme=da"), "acci-ping -theme=dark ")
+	})
+	t.Run("insert -theme=caps/", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, insert(t, "acci-ping -theme=caps/"), "acci-ping -theme=caps/t.json ")
+	})
+	t.Run("insert -theme ~/ca", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, insert(t, "acci-ping -theme ~/ca"), "acci-ping -theme ~/caps/")
+	})
+	t.Run("insert -theme ~/caps/", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, insert(t, "acci-ping -theme ~/caps/"), "acci-ping -theme ~/caps/t.json ")
+	})
+	t.Run("insert file with a space", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, insert(t, "acci-ping rawdata my"), `acci-ping rawdata my\ cap.pings `)
+	})
+	t.Run("insert quoted file", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, insert(t, `acci-ping rawdata "my`), `acci-ping rawdata "my cap.pings" `)
+	})
+	t.Run("insert from folder with a space", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, insert(t, `acci-ping rawdata a\ folder/`), `acci-ping rawdata a\ folder/x.pings `)
+	})
+	t.Run("insert second command", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, insert(t, "true; acci-ping -file x.p -th"), "true; acci-ping -file x.p -theme ")
+	})
 	// Bug 5: file names with spaces are split into many suggestions.
 	t.Run("rawdata my", func(t *testing.T) {
 		t.Parallel()
@@ -148,7 +224,7 @@ func TestTabCompletion(t *testing.T) {
 	// Bug 6: flags are suggested as the value of another flag.
 	t.Run("start -file", func(t *testing.T) {
 		t.Parallel()
-		assertEqual(t, run(t, "acci-ping -file "), []string{"a.pings", "b.pings"})
+		assertEqual(t, run(t, "acci-ping -file "), []string{"a.pings", "b.pings", "caps"})
 	})
 	t.Run("start -url", func(t *testing.T) {
 		t.Parallel()
@@ -238,13 +314,17 @@ COMP_WORDS=("$@")
 _acci-ping "$1" "${COMP_WORDS[COMP_CWORD]}" "${COMP_WORDS[COMP_CWORD-1]}"
 printf '%s\n' "${COMPREPLY[@]}"`
 
-// runScript calls the bash completion function from [workDir], with only [path] on the PATH. [typed] is what
-// the user has typed, with an optional '|' for the position of the cursor when it's not at the end.
+// runScript gets the suggestions from [workDir], with only [path] on the PATH. [typed] is what the user has
+// typed, with an optional '|' for the position of the cursor when it's not at the end.
 func runScript(t *testing.T, workDir, path, typed string) (choices []string, stderr string) {
 	t.Helper()
+	before, after, _ := strings.Cut(typed, "|")
+	if env.TAB_COMPLETION_SHELL() == env.Zsh {
+		choices, _ = runZsh(t, workDir, path, before, after)
+		return choices, ""
+	}
 	script, err := filepath.Abs("acci-ping")
 	assert.NilError(t, err)
-	before, after, _ := strings.Cut(typed, "|")
 	words := splitWords(before)
 	if strings.HasSuffix(before, " ") {
 		words = append(words, "")
@@ -265,6 +345,100 @@ func runScript(t *testing.T, workDir, path, typed string) (choices []string, std
 	choices = strings.Split(string(out), "\n")
 	return sliceutils.Remove(choices, ""), errOut.String()
 }
+
+// zshrc presses tab as soon as the first prompt is ready. The real compadd is still called, but it's wrapped to
+// record which of the suggestions zsh accepted.
+//
+//   - zsh calls [zle-line-init] when it's ready for input.
+//   - [compadd] with -O only stores the matches, it doesn't suggest them.
+//   - .zshrc is read from [ZDOTDIR].
+//
+// [zle-line-init]: https://zsh.sourceforge.io/Doc/Release/Zsh-Line-Editor.html#Special-Widgets
+// [compadd]: https://zsh.sourceforge.io/Doc/Release/Completion-Widgets.html#Completion-Builtin-Commands
+// [ZDOTDIR]: https://zsh.sourceforge.io/Doc/Release/Files.html#Startup_002fShutdown-Files
+const zshrc = `source "$TEST_SCRIPT"
+typeset -a accepted
+compadd() {
+	local -a matches
+	builtin compadd -O matches "$@"
+	local match
+	for match in "${matches[@]}"; do accepted+=("${IPREFIX##*=}$match"); done
+	builtin compadd "$@"
+}
+zle-line-init() {
+	LBUFFER=$TEST_BEFORE RBUFFER=$TEST_AFTER
+	zle complete-word
+	print -r -- "$BUFFER" > "$ZDOTDIR/result"
+	print -rl -- "${accepted[@]}" >> "$ZDOTDIR/result"
+	exit
+}
+zle -N zle-line-init
+`
+
+// zshTerminal starts an interactive zsh in a new terminal using [zpty], then waits for it to exit.
+//
+// [zpty]: https://zsh.sourceforge.io/Doc/Release/Zsh-Modules.html#The-zsh_002fzpty-Module
+const zshTerminal = `zmodload zsh/zpty && zpty child "${(q)1}" -d -i && while zpty -r child output; do :; done`
+
+// runZsh presses tab in a real interactive zsh using [zshrc], returning the suggestions and the whole line afterwards.
+func runZsh(t *testing.T, workDir, path, before, after string) (choices []string, line string) {
+	t.Helper()
+	script, err := filepath.Abs("acci-ping")
+	assert.NilError(t, err)
+	zsh, err := exec.LookPath("zsh")
+	assert.NilError(t, err)
+	configDir := t.TempDir()
+	assert.NilError(t, os.WriteFile(filepath.Join(configDir, ".zshrc"), []byte(zshrc), 0o600))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, zsh, "-f", "-c", zshTerminal, "zsh", zsh)
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "PATH="+path, "HOME="+workDir, "ZDOTDIR="+configDir, "TERM=vt100",
+		"TEST_SCRIPT="+script, "TEST_BEFORE="+before, "TEST_AFTER="+after)
+	out, err := cmd.CombinedOutput()
+	result, readErr := os.ReadFile(filepath.Join(configDir, "result"))
+	assert.NilError(t, readErr, "zsh: %v %s", err, out)
+	line, suggestions, _ := strings.Cut(string(result), "\n")
+	return sliceutils.Remove(strings.Split(suggestions, "\n"), ""), line
+}
+
+// bashrc replaces the program with a function which saves the line it was called from. The completion script isn't
+// affected because it only looks for programs.
+const bashrc = `source "$TEST_SCRIPT"
+acci-ping() { history 1 > "$TEST_RESULT"; }
+`
+
+// insertedText returns the whole line after pressing tab at the end of [typed]. The home folder is [workDir].
+func insertedText(t *testing.T, workDir, path, typed string) string {
+	t.Helper()
+	if env.TAB_COMPLETION_SHELL() == env.Zsh {
+		_, line := runZsh(t, workDir, path, typed, "")
+		return line
+	}
+	script, err := filepath.Abs("acci-ping")
+	assert.NilError(t, err)
+	configDir := t.TempDir()
+	rcFile, resultFile := filepath.Join(configDir, "bashrc"), filepath.Join(configDir, "result")
+	assert.NilError(t, os.WriteFile(rcFile, []byte(bashrc), 0o600))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "--rcfile", rcFile, "-i")
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "PATH="+path, "HOME="+workDir, "TERM=dumb", "HISTFILE=", "HISTCONTROL=",
+		"HISTTIMEFORMAT=", "INPUTRC=/dev/null", "TEST_SCRIPT="+script, "TEST_RESULT="+resultFile)
+	// An interactive bash takes over the terminal running the tests unless it's in a new session.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// The marker shows if there's a space at the end, bash would remove it otherwise.
+	const marker = "END"
+	cmd.Stdin = strings.NewReader(typed + "\t" + marker + "\nexit\n")
+	out, err := cmd.CombinedOutput()
+	result, readErr := os.ReadFile(resultFile)
+	assert.NilError(t, readErr, "bash: %v %s", err, out)
+	line := historyNumber.ReplaceAllString(strings.TrimSuffix(string(result), "\n"), "")
+	return strings.TrimSuffix(line, marker)
+}
+
+var historyNumber = regexp.MustCompile(`^ *[0-9]+  `)
 
 var bashWord = regexp.MustCompile(`[=:]+|[^ =:]+`)
 

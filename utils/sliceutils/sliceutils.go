@@ -144,6 +144,6 @@ func TakeRandom[S ~[]T, T any](slice S) T {
 	// G404 warned about in the doc comment
 
 	//nolint:gosec
-	dealersChoice := rand.IntN(len(slice) - 1)
+	dealersChoice := rand.N(len(slice))
 	return slice[dealersChoice]
 }

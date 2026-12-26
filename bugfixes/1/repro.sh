@@ -15,7 +15,8 @@ relative=$(dirname "${BASH_SOURCE[0]}")
 # This ugly continuous gap of gradient is bad.
 
 ROOT=$(git rev-parse --show-toplevel)
+ACCI_PING=$("$ROOT/tools/host-binary.sh")
 
-"$ROOT/out/linux/amd64/acci-ping-linux-amd64" drawframe --theme no -term-size "10x120" "${relative}/looks-bad.pings"
+"$ACCI_PING" drawframe --theme no -term-size "10x120" "${relative}/looks-bad.pings"
 
 

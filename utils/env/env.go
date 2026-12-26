@@ -1,6 +1,6 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2025 Lexer747
+// Copyright 2025-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -20,6 +20,25 @@ func SHOULD_TEST_NETWORK() bool {
 func LOCAL_FRAME_DIFFS() bool {
 	str := os.Getenv("LOCAL_FRAME_DIFFS")
 	return str == "1"
+}
+
+// Shell is the name of a shell program.
+type Shell string
+
+const (
+	Bash Shell = "bash"
+	Zsh  Shell = "zsh"
+)
+
+func TAB_COMPLETION_SHELL() Shell {
+	switch str := os.Getenv("TAB_COMPLETION_SHELL"); Shell(strings.ToLower(str)) {
+	case "", Bash:
+		return Bash
+	case Zsh:
+		return Zsh
+	default:
+		panic("unknown TAB_COMPLETION_SHELL: " + str)
+	}
 }
 
 // AddTo_PATH will in memory only, adding the given [toAdd] file path to the [initialEnv] of key value pairs

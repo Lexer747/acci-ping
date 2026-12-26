@@ -101,6 +101,16 @@ func (f *FlagSet) Has(flagName string) bool {
 	return has
 }
 
+// TakesValue returns true if the flag exists and has to be followed by a value, i.e. it's not a bool.
+func (f *FlagSet) TakesValue(flagName string) bool {
+	found := f.Lookup(flagName)
+	if found == nil {
+		return false
+	}
+	b, ok := found.Value.(interface{ IsBoolFlag() bool })
+	return !ok || !b.IsBoolFlag()
+}
+
 // String see [FlagSet.String], also pass the autocomplete configuration.
 //
 // [FlagSet.String]: https://pkg.go.dev/flag#String

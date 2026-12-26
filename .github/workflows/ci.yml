@@ -1,8 +1,9 @@
 name: Go
 
+# Sometimes I push straight to main in which case run CI.
 on:
   push:
-    branches: [ "main", "dev" ]
+    branches: [ "main" ]
   pull_request:
     branches: [ "**" ]
 
@@ -36,6 +37,35 @@ jobs:
 
     - name: Sub command Test
       run: $GITHUB_WORKSPACE/tools/sub-command-test.sh
+
+  test-macos:
+    # Only runs on main or PRs with the "macos" label (add it before pushing), these runners can be queued for a
+    # long time which would hold up every PR.
+    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'macos')
+    # Only the standard runners are free for public repos, the "-large" and "-xlarge" ones are always billed.
+    runs-on: macos-latest
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Set up Go
+      uses: actions/setup-go@v6
+      with:
+        go-version: '1.27'
+
+    - name: Test
+      # The tab completion tests run bash from the PATH, /bin has the 3.2 version which comes with macOS.
+      run: |
+        export PATH="/bin:$PATH"
+        bash --version
+        go test -race ./...
+
+    - name: Tab completion Test (zsh)
+      if: ${{ !cancelled() }}
+      # zsh is the default shell on macOS.
+      run: |
+        export PATH="/bin:$PATH"
+        zsh --version
+        TAB_COMPLETION_SHELL=zsh go test -race ./cmd/tab_completion/
 
   golangci-lint:
     name: lint

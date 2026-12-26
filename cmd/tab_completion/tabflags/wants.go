@@ -10,8 +10,10 @@ type Wants byte
 
 const (
 	Nothing Wants = 0b00000000
-	File    Wants = 0b00000001
-	Folder  Wants = 0b00000010
+	// File means a file is a valid value, folders are still suggested so that files inside them can be reached.
+	File Wants = 0b00000001
+	// Folder means a folder itself is a valid value, on its own no files are suggested.
+	Folder Wants = 0b00000010
 )
 
 func (b Wants) WantsFolderOrFile() bool {

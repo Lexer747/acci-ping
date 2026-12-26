@@ -55,7 +55,9 @@ git commit -m "New release v$VERSION"
 git tag -a "v$VERSION" -m "Tagged automatically by do-release.sh at $TIMESTAMP"
 
 echo "building release binaries"
-"$TOOLS_DIR"/build.sh sign
+# build.sh keeps any old binaries, start clean so that they can never be uploaded.
+rm -rf "${ROOT:?}/out"
+"$TOOLS_DIR"/build.sh sign || exit 1
 
 cp "$ROOT/out/linux/amd64/acci-ping-linux-amd64" "$HOME/go/bin/acci-ping"
 

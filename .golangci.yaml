@@ -20,6 +20,7 @@ linters:
     - godox
     - gomodguard # 'gomodguard' is deprecated
     - ireturn
+    - maintidx
     - mnd
     - nlreturn
     - nolintlint

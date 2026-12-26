@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,8 +34,7 @@ var path string
 func preBuild() (string, error) {
 	build := exec.CommandContext(context.Background(), "/bin/bash", "./tools/build.sh", "unit-tests")
 	build.Dir = "../" + build.Dir
-	// TODO support other CI envs
-	return "./../out/linux/amd64/", build.Run()
+	return "./../out/" + runtime.GOOS + "/" + runtime.GOARCH + "/", build.Run()
 }
 
 func TestBugfixes(t *testing.T) {

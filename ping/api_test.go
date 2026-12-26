@@ -15,6 +15,7 @@ import (
 
 	"github.com/Lexer747/acci-ping/ping"
 	"github.com/Lexer747/acci-ping/utils/env"
+	"github.com/Lexer747/acci-ping/utils/errors"
 	"github.com/Lexer747/acci-ping/utils/th"
 	"gotest.tools/v3/assert"
 )
@@ -91,6 +92,19 @@ func TestChannel_ipv6_loopback(t *testing.T) {
 		assert.Check(t, !result.Data.Dropped(), result.Data.String())
 		assert.Check(t, result.IP.Equal(net.IPv6loopback), result.IP.String())
 	}
+}
+
+func TestInternalErrIsDropped(t *testing.T) {
+	t.Parallel()
+	err := errors.New("couldn't write packet")
+	timestamp := time.UnixMilli(5000)
+	result := ping.InternalErr(net.IPv6loopback, timestamp, err)
+	assert.ErrorIs(t, result.InternalErr, err)
+	assert.Check(t, result.Data.Dropped())
+	assert.Check(t, !result.Data.Good())
+	assert.Equal(t, ping.InternalError, result.Data.DropReason)
+	assert.Equal(t, "Internal Error", result.Data.DropReason.String())
+	assert.Check(t, result.Data.Timestamp.Equal(timestamp))
 }
 
 func TestUint16Wrapping(t *testing.T) {

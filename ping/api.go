@@ -230,6 +230,8 @@ type PingDataPoint struct {
 	DropReason Dropped
 }
 
+// Dropped are written to disk, only append new reasons to the end. It's an enumeration of reasons a ping
+// question/answer.
 type Dropped byte
 
 const (
@@ -237,6 +239,9 @@ const (
 	Timeout
 	DNSFailure
 	BadResponse
+	// InternalError means the ping couldn't be sent or its reply couldn't be read, see
+	// [PingResults.InternalErr] for the cause.
+	InternalError
 )
 const (
 	TestDrop Dropped = 0xfe

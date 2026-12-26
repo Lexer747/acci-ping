@@ -14,6 +14,8 @@ func (d Dropped) String() string {
 		return "Timeout"
 	case DNSFailure:
 		return "DNS Query Failed"
+	case InternalError:
+		return "Internal Error"
 	case TestDrop:
 		return "Testing A Dropped Packet :)"
 

@@ -57,8 +57,13 @@ func (p *Ping) startChannel(
 			}
 
 			result := p.pingOnce(ctx, timestamp, ip, seq, buffer)
+			if result.InternalErr != nil && ctx.Err() != nil {
+				// The ping was interrupted by our own cancellation, that's not a real dropped packet so don't
+				// report it.
+				return
+			}
 			client <- p.rate.addTo(result)
-			if result.InternalErr != nil || result.Data.Dropped() {
+			if result.Data.Dropped() {
 				// Keep track of this address as maybe being unreliable
 				p.addresses.Dropped(ip)
 			}
@@ -86,12 +91,14 @@ func (p *Ping) startChannel(
 	crash.Go(run)
 }
 
-// TODO the zero value of [PingDataPoint.DropReason] is [NotDropped], and nothing outside this package reads
-// [PingResults.InternalErr], so consumers (e.g. the graph) will treat these errors as a good packet with a
-// duration of 0. Either this needs its own [Dropped] reason or consumers need to check for the error.
+// internalErr is reported as a dropped packet, so that consumers which only look at the [PingDataPoint] (e.g.
+// the graph) don't treat the error as a good packet with a duration of 0.
 func internalErr(IP net.IP, Timestamp time.Time, err error) PingResults {
 	return PingResults{
-		Data:        PingDataPoint{Timestamp: Timestamp},
+		Data: PingDataPoint{
+			Timestamp:  Timestamp,
+			DropReason: InternalError,
+		},
 		IP:          IP,
 		InternalErr: err,
 	}

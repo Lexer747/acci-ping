@@ -1,6 +1,6 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2025 Lexer747
+// Copyright 2025-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -85,6 +85,8 @@ func parseFileTestType(t *testing.T, testFile io.Reader, testName string) testTy
 	switch string(bs) {
 	case "panic":
 		return panicAssert
+	case "success":
+		return successAssert
 	default:
 		slog.Debug("No assert done for " + testName)
 	}
@@ -95,25 +97,29 @@ func runScriptAndAssert(t *testing.T, reproScript string, testType testType) {
 	t.Helper()
 	// (G204) this a directly controlled part of the repo in a test not a security risk
 	cmd := exec.CommandContext(context.Background(), "/bin/bash", reproScript) //nolint:gosec
-	stderr := strings.Builder{}
-	cmd.Stderr = &stderr
-	stdout := strings.Builder{}
-	cmd.Stderr = &stdout
+	output := strings.Builder{}
+	cmd.Stdout = &output
+	cmd.Stderr = &output
 	cmd.Env = env.AddTo_PATH(os.Environ(), path)
 	err := cmd.Run()
+	if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == unsupportedExitCode {
+		t.Skipf("%s is unsupported on this machine: %s", reproScript, output.String())
+	}
 	switch testType {
 	case none:
 	case panicAssert:
 		if err != nil {
-			stdoutCompleted := stdout.String()
+			outputCompleted := output.String()
 			assert.Assert(
 				t,
-				!strings.Contains(stdoutCompleted, "panic"),
+				!strings.Contains(outputCompleted, "panic"),
 				"Expected *NO* panic message from repro case: %s. Got:\n %s",
 				reproScript,
-				stdoutCompleted,
+				outputCompleted,
 			)
 		}
+	case successAssert:
+		assert.NilError(t, err, "Expected repro case: %s to succeed. Got:\n %s", reproScript, output.String())
 	}
 }
 
@@ -122,4 +128,8 @@ type testType int
 const (
 	none testType = iota
 	panicAssert
+	successAssert
 )
+
+// unsupportedExitCode is used by scripts to say that this machine isn't capable of running them.
+const unsupportedExitCode = 77

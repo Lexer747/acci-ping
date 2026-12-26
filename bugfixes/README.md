@@ -11,7 +11,13 @@ data files are needed these should be put in the folder.
 Currently the `runner_test.go` will be able to ensure certain tests still pass. This is done by identifying
 the `test-type` file and doing assertions based on this file contents. For now the supported asserts are:
 
-* `panic`
+* `panic` the script must not panic.
+* `success` the script must exit with 0, use this when the script does its own checks.
+
+A script can exit with 77 to be skipped, when the machine isn't capable of running it.
+
+Bugs which need a real network should use `router-namespace.sh` to run `acci-ping` in an isolated network, so that
+the test doesn't depend on the internet or change the machine's own network.
 
 -----
 

@@ -99,7 +99,7 @@ func (p *Ping) OneShot(url string) (time.Duration, error) {
 }
 
 // CreateChannel returns a channel of asynchronous ping results at the frequency of at most [rate], it may be
-// slower is the network latency is larger than rate. Network error's are handled gracefully and will be on
+// slower as the network latency is larger than rate. Network error's are handled gracefully and will be on
 // the channel as dropped packets, this function only returns an error if the internal state could not be
 // configured or networking is completely disabled on this client.
 func (p *Ping) CreateChannel(

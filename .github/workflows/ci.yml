@@ -1,5 +1,6 @@
 name: Go
 
+# Sometimes I push straight to main in which case run CI.
 on:
   push:
     branches: [ "main" ]

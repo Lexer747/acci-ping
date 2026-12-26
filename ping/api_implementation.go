@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Lexer747/acci-ping/utils/bytes"
 	"github.com/Lexer747/acci-ping/utils/crash"
 	"github.com/Lexer747/acci-ping/utils/errors"
 	"github.com/Lexer747/acci-ping/utils/sliceutils"
@@ -146,25 +145,13 @@ func (p *Ping) pingOnce(
 		return internalErr(selected.ip, timestamp, err)
 	}
 	begin := time.Now()
-	n, err := p.pingRead(ctx, begin.Add(p.timeout), buffer)
-	duration := time.Since(begin)
+	duration, reason, err := p.awaitReply(ctx, begin, seq, buffer)
 	var timeout pingTimeout
-	if err != nil && errors.As(err, &timeout) {
-		return packetLoss(selected.ip, timestamp, Timeout)
-	} else if err != nil {
-		return internalErr(selected.ip, timestamp, errors.Wrapf(err, "couldn't read packet from %q", p.currentURL))
-	}
-	received, err := icmp.ParseMessage(p.protocol, buffer[:n])
-	if err != nil {
-		err = errors.Wrapf(err, "couldn't parse raw packet from %q, %+v", p.currentURL, received)
-		return internalErr(selected.ip, timestamp, err)
-	}
-	// Clear the buffer for next packet
-	defer bytes.Clear(buffer, n)
-	reason, err := checkReply(received, p.echoReply, seq)
 	switch {
+	case err != nil && errors.As(err, &timeout):
+		return packetLoss(selected.ip, timestamp, Timeout)
 	case err != nil:
-		return internalErr(selected.ip, timestamp, errors.Wrapf(err, "bad reply from %q", p.currentURL))
+		return internalErr(selected.ip, timestamp, errors.Wrapf(err, "couldn't get a reply from %q", p.currentURL))
 	case reason != NotDropped:
 		return packetLoss(selected.ip, timestamp, reason)
 	default:
@@ -172,21 +159,38 @@ func (p *Ping) pingOnce(
 	}
 }
 
-// checkReply determines if the message is the reply to the echo request with the given sequence number,
-// returning [NotDropped] if so. An error is returned for messages we don't know how to interpret.
-func checkReply(received *icmp.Message, echoReply icmp.Type, seq uint16) (Dropped, error) {
-	switch body := received.Body.(type) {
-	case *icmp.Echo:
-		if body.Seq == int(seq) && received.Type == echoReply {
-			return NotDropped, nil
+// awaitReply reads until the outcome of the echo request with the given sequence number is known, or the
+// timeout (measured from [begin]) expires. All other messages are ignored, they could be late replies to our
+// previous pings or on raw sockets any ICMP traffic for this machine.
+func (p *Ping) awaitReply(
+	ctx context.Context,
+	begin time.Time,
+	seq uint16,
+	buffer []byte,
+) (time.Duration, Dropped, error) {
+	request := echoRequest{
+		echoType:  p.echoType,
+		echoReply: p.echoReply,
+		id:        p.id,
+		seq:       seq,
+		rawSocket: p.addrType == _IP4 || p.addrType == _IP6,
+	}
+	deadline := begin.Add(p.timeout)
+	for {
+		n, err := p.pingRead(ctx, deadline, buffer)
+		duration := time.Since(begin)
+		if err != nil {
+			return duration, NotDropped, err
 		}
-		return BadResponse, nil
-	case *icmp.DstUnreach:
-		return DestinationUnreachable, nil
-	case *icmp.TimeExceeded:
-		return TimeExceeded, nil
-	default:
-		return NotDropped, errors.Errorf("unexpected ICMP message %+v", received)
+		received, err := icmp.ParseMessage(p.protocol, buffer[:n])
+		if err != nil {
+			// We can't know who a malformed message was for, so keep waiting for our reply.
+			continue
+		}
+		matched, reason, err := checkReply(received, request)
+		if matched {
+			return duration, reason, err
+		}
 	}
 }
 

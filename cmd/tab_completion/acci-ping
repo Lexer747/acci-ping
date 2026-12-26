@@ -1,16 +1,29 @@
 _acci-ping()
 {
-    # $COMP_WORDS # an array of all the words typed after the name of the program the compspec belongs to
-    # $COMP_CWORD # an index of the COMP_WORDS array pointing to the word the current cursor is at - in other
-                  # words, the index of the word the cursor was when the tab key was pressed
-    # $COMP_LINE # the current command line
+    # $1               # the program as it was typed, which may be a path
+    # $COMP_LINE       # the current command line
+    # $COMP_POINT      # the position of the cursor in COMP_LINE
+    # $COMP_WORDBREAKS # the characters, as well as spaces, which bash uses to split words
 
-    # These hashes are just the sha256 of `autoCompleteString` and is instead of using a delimiter which is
-    # more normal, comma, spaces, etc. we use this delimiter which is incredibly unlikely to clash and there by
-    # reducing the need to escape inputs to zero.
-    local reply
-    reply=$(acci-ping b2827fc8fc8c8267cb15f5a925de7e4712aa04ef2fbd43458326b595d66a36d9 "$COMP_CWORD" b2827fc8fc8c8267cb15f5a925de7e4712aa04ef2fbd43458326b595d66a36d9 "${COMP_WORDS[*]}" b2827fc8fc8c8267cb15f5a925de7e4712aa04ef2fbd43458326b595d66a36d9 "$COMP_LINE")
-    IFS=" " read -r -a COMPREPLY <<< "$reply"
+    # Run the same program which is being completed, unless it's something we can't run (e.g. an alias).
+    local program="${1/#\~\//$HOME/}"
+    type -P -- "$program" > /dev/null || program=acci-ping
+
+    COMPREPLY=()
+    local kind line
+    # The hash is just the sha256 of `autoCompleteString`, it's incredibly unlikely to clash with a real argument.
+    # The program prints the kind of suggestions and then one suggestion per line.
+    {
+        read -r kind
+        while IFS= read -r line; do
+            COMPREPLY+=("$line")
+        done
+    } < <("$program" b2827fc8fc8c8267cb15f5a925de7e4712aa04ef2fbd43458326b595d66a36d9 "$COMP_WORDBREAKS" "${COMP_LINE:0:COMP_POINT}" 2> /dev/null)
+
+    if [[ $kind == filenames ]]; then
+        # Let bash escape any spaces and add a slash to folders.
+        compopt -o filenames 2> /dev/null
+    fi
 }
 complete -F _acci-ping acci-ping
-# sudo cp ./cmd/tab-completion/acci-ping /etc/bash_completion.d/acci-ping && source ~/.bashrc
+# sudo cp ./cmd/tab_completion/acci-ping /etc/bash_completion.d/acci-ping && source ~/.bashrc

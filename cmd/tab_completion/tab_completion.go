@@ -8,13 +8,11 @@
 package tabcompletion
 
 import (
-	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/Lexer747/acci-ping/cmd/tab_completion/tabflags"
@@ -56,253 +54,274 @@ func Run(args []string, base Command, subCommands []Command) {
 	}()
 	slog.Debug("auto complete called with", "args", args)
 
-	// The format of tab completion is quite simple, bash expects the called program (in this case this
-	// program) to return a space separated list of possible continuations. How this list is constructed is up
-	// to the program.
-
 	// The available args to this program are agreed by the stub script provided by this repo:
-	// cmd/tab-completion/acci-ping, if these are not provided this sub command won't be called and no auto
-	// completion provided.
-
-	args = args[2:] // the first arg will always be the program name, second arg the auto-complete string
-
-	// reslice back to the original inputs
-	_COMP_CWORD, _COMP_LINE, _COMP_WORDS := parseCOMP(args)
-
-	index, err := strconv.Atoi(_COMP_CWORD)
-	if err != nil {
-		tabExitFailure(err)
+	// cmd/tab_completion/acci-ping, if these are not provided this sub command won't be called and no auto
+	// completion provided. They are: the program name, [AutoCompleteString], $COMP_WORDBREAKS and then
+	// $COMP_LINE up to the cursor.
+	if len(args) != 4 {
+		tabExitFailure(errors.Errorf("unexpected number of args %d, is the installed bash script out of date?", len(args)))
+		return
 	}
-
-	slog.Debug("inputs", "index", index, "_COMP_CWORD", _COMP_CWORD, "_COMP_LINE", _COMP_LINE, "_COMP_WORDS", _COMP_WORDS)
-	choices, err := getChoices(index, _COMP_LINE, base, subCommands)
-	slog.Debug("results", "choices", choices, "err", err)
+	line := parseLine(args[3], args[2])
+	slog.Debug("inputs", "line", line)
+	result, err := getChoices(line, base, subCommands)
+	slog.Debug("results", "result", result, "err", err)
 	if err != nil {
 		tabExitFailure(err)
 		return
 	}
-	tabExit(choices)
+	tabExit(result, line)
+}
+
+// suggestions are the possible replacements for the whole of the word being completed.
+type suggestions struct {
+	names []string
+	files []string
 }
 
 // getChoices is the workhorse of autocomplete, it's more functional in style in that it should not output
-// anything to stdout and instead returns the slice of autocomplete suggestions or error if something went
-// wrong. Note that it can have side effects if an autocomplete wants a file as input to it's flag and
-// therefore may read the current files in the working dir.
-func getChoices(index int, _COMP_LINE []string, base Command, cmds []Command) ([]string, error) {
-	slog.Debug("info", "len(_COMP_LINE)", len(_COMP_LINE))
-	if index == 1 && len(_COMP_LINE) <= 1 {
-		// Edge case, when we have exactly one index we should follow up with all the flags for the "base" command
-		// as well as the names of the subcommands.
-		return flagsAndSubcommands(cmds, getFlag(base.Fs.FlagSet)), nil
-	}
-	if index == 1 {
-		// Edge case, same as above but there is some starting words being entered by the user so use that to
-		// restrict the output
-		return flagsAndSubcommandsWithPrefix(index, _COMP_LINE, cmds, getFlag(base.Fs.FlagSet)), nil
-	}
-	if index > 1 {
-		// determine if we have a subcommand selected or are embracing the base and selecting flags
-		isBase := strings.HasPrefix(_COMP_LINE[1], "-")
-		var flags *tabflags.FlagSet
-		var wants tabflags.Wants
-		var curCommand, fileExt string
-		if isBase {
-			flags = base.Fs
-			wants = base.Fs.Wants()
-			curCommand = base.Cmd
-			fileExt = base.Fs.FileExt()
-		} else {
-			sub := _COMP_LINE[1]
-			choice := sliceutils.Filter(cmds, func(sc Command) bool { return sc.Cmd == sub })
-			if len(choice) != 1 {
-				return nil, errors.Errorf("No sub command found for %q", sub)
-			}
-			cmd := choice[0]
-			flags = cmd.Fs
-			wants = cmd.Fs.Wants()
-			curCommand = cmd.Cmd
-			fileExt = cmd.Fs.FileExt()
+// anything to stdout and instead returns the autocomplete suggestions or error if something went wrong. Note
+// that it can have side effects if an autocomplete wants a file as input to it's flag and therefore may read
+// the file system.
+func getChoices(line commandLine, base Command, cmds []Command) (suggestions, error) {
+	words, cur := line.previous, line.current
+	// Without a subcommand all the flags belong to the base command.
+	command := base
+	var names []string
+	if len(words) == 0 {
+		// Only the first word can be a subcommand, the base flags are also valid here and are added below.
+		names = sliceutils.Map(cmds, func(s Command) string { return s.Cmd })
+	} else if !strings.HasPrefix(words[0], "-") {
+		i := slices.IndexFunc(cmds, func(sc Command) bool { return sc.Cmd == words[0] })
+		if i == -1 {
+			return suggestions{}, errors.Errorf("No sub command found for %q", words[0])
 		}
-		cur := _COMP_LINE[len(_COMP_LINE)-1]
-		return suggestionAutoComplete(index, _COMP_LINE, flags, wants, fileExt, cur, curCommand)
+		command = cmds[i]
+		words = words[1:] // only the subcommand's own arguments are left
 	}
-	return nil, errors.Errorf("unexpected inputs")
+
+	parsed := parseFlags(command.Fs, words)
+	if parsed.needsValue != "" {
+		// "-theme <tab>", only a value for that flag is valid.
+		return flagValues(command.Fs, parsed.needsValue, "", cur)
+	}
+	// Go stops parsing flags at the first positional argument or "--", after that only files are valid.
+	if !parsed.finished {
+		// "-theme=<tab>", the flag and its value are the same word so the suggestions must include both.
+		if name, value, hasValue := strings.Cut(cur, "="); hasValue && strings.HasPrefix(name, "-") {
+			return flagValues(command.Fs, flagName(name), name+"=", value)
+		}
+		names = append(names, flagNames(command.Fs, cur, parsed.alreadySet)...)
+	}
+	// These are the positional arguments, there are none if the command doesn't want any files.
+	files, err := getLocalOptions(command.Fs.Wants(), command.Fs.FileExt(), cur)
+	return suggestions{names: filterByPrefix(names, cur), files: files}, err
 }
 
-func suggestionAutoComplete(
-	index int,
-	_COMP_LINE []string,
-	flags *tabflags.FlagSet,
-	wants tabflags.Wants,
-	fileExt, cur, curCommand string,
-) ([]string, error) {
-	alreadySet := _COMP_LINE[1:index]
-	files, err := getLocalOptions(wants, fileExt)
-	if err != nil {
-		return nil, err
-	}
+type parsedFlags struct {
+	// needsValue is the name of the last flag if its value is the next word, otherwise empty.
+	needsValue string
+	// alreadySet are the flags which have been used, all with a single dash.
+	alreadySet []string
+	// finished is true when no more flags can be given.
+	finished bool
+}
 
-	prev := _COMP_LINE[index-1]
-	ac := flags.GetAutoCompleteFor(prev)
+// parseFlags follows the same rules as [flag.FlagSet.Parse], but doesn't set any values and ignores errors.
+func parseFlags(fs *tabflags.FlagSet, words []string) parsedFlags {
+	var result parsedFlags
+	for _, word := range words {
+		if result.needsValue != "" {
+			result.needsValue = ""
+			continue
+		}
+		if word == "--" || word == "-" || !strings.HasPrefix(word, "-") {
+			result.finished = true
+			break
+		}
+		name, _, hasValue := strings.Cut(flagName(word), "=")
+		result.alreadySet = append(result.alreadySet, "-"+name)
+		if !hasValue && fs.TakesValue(name) {
+			result.needsValue = name
+		}
+	}
+	return result
+}
+
+// flagName removes the dashes, go accepts either one or two.
+func flagName(word string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(word, "-"), "-")
+}
+
+// flagNames returns the flags which can still be used, with the same number of dashes as [cur].
+func flagNames(fs *tabflags.FlagSet, cur string, alreadySet []string) []string {
+	includeDebug := strings.HasPrefix(flagName(cur), "d")
+	names := fs.GetNames(includeDebug, alreadySet)
+	if strings.HasPrefix(cur, "--") {
+		return sliceutils.Map(names, func(n string) string { return "-" + n })
+	}
+	return names
+}
+
+// flagValues suggests values for the flag [name], [prefix] is added to the start of every suggestion.
+func flagValues(fs *tabflags.FlagSet, name, prefix, value string) (suggestions, error) {
+	ac := fs.GetAutoCompleteFor(name)
 	if ac == nil {
-		includeDebug := strings.HasPrefix(cur, "-d")
-		names := flags.GetNames(includeDebug, alreadySet)
-		return filterByPrefix(slices.Concat(names, files), cur), nil
+		return suggestions{}, nil
 	}
+	files, err := getLocalOptions(ac.Completion, ac.FileExt, value)
+	addPrefix := func(s string) string { return prefix + s }
+	return suggestions{
+		names: sliceutils.Map(filterByPrefix(ac.Choices, value), addPrefix),
+		files: sliceutils.Map(files, addPrefix),
+	}, err
+}
 
-	// suggest continuation
-	if prev == curCommand {
-		return returnFlagSetNames(cur, flags, files, alreadySet), nil
+// getLocalOptions searches for the possible continuations of the path [cur], which is relative to the working
+// dir. The continuations depend on the parameters passed, see [tabflags.Wants] and for files, further
+// filtered by the file extension.
+func getLocalOptions(wants tabflags.Wants, fileExt, cur string) ([]string, error) {
+	if !wants.WantsFolderOrFile() {
+		return nil, nil
 	}
-	toSuggest := *ac
-	files, err = getLocalOptions(toSuggest.Completion, toSuggest.FileExt)
+	// For "caps/c" read the folder "caps/" and suggest the names starting with "c".
+	dir, namePrefix := filepath.Split(cur)
+	entries, err := readDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	if len(toSuggest.Choices) == 0 {
-		return returnFlagSetNames(cur, flags, files, alreadySet), nil
-	}
-	return filterByPrefix(slices.Concat(toSuggest.Choices, files), cur), nil
-}
 
-// getLocalOptions searches the working dir for the given matching set of possible continuations. The
-// continuations depend on the parameters passed, see [tabflags.Wants] and for files, further filtered by the
-// file extension.
-func getLocalOptions(wants tabflags.Wants, fileExt string) ([]string, error) {
+	wantsFolder := wants.IsSet(tabflags.Folder)
+	wantsAnything := fileExt == "" && !wantsFolder
 	var files []string
-	if wants.WantsFolderOrFile() {
-		entries, err := getWorkingDirFiles()
-		if err != nil {
-			return files, err
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, namePrefix) {
+			continue
 		}
-		var filterMap func(path os.DirEntry) (string, bool)
+		var include bool
 		switch {
-		case fileExt != "" && wants.IsSet(tabflags.Folder):
-			// folders are requested so don't filter them out
-			filterMap = func(path os.DirEntry) (string, bool) {
-				n := path.Name()
-				return n, path.IsDir() || filepath.Ext(n) == fileExt
-			}
-		case wants.IsSet(tabflags.Folder):
-			filterMap = func(path os.DirEntry) (string, bool) {
-				n := path.Name()
-				return n, path.IsDir()
-			}
-		case fileExt != "":
-			filterMap = func(path os.DirEntry) (string, bool) {
-				n := path.Name()
-				return n, filepath.Ext(n) == fileExt
-			}
+		case wantsAnything:
+			include = true
+		case wantsFolder && entry.IsDir():
+			include = true
 		default:
-			filterMap = func(path os.DirEntry) (string, bool) { return path.Name(), true }
+			// Without an extension only folders are wanted, so don't match files which have no extension.
+			include = fileExt != "" && filepath.Ext(name) == fileExt
 		}
-		files = sliceutils.FilterMap(entries, filterMap)
+		if include {
+			// Suggestions replace the whole word so add back the folder. [filepath.Join] would change what the
+			// user typed, e.g. removing a leading "./".
+			files = append(files, dir+name)
+		}
 	}
 	return files, nil
 }
 
-func getWorkingDirFiles() (entries []os.DirEntry, err error) {
-	f, err := os.Open("./")
-	if err != nil {
-		return entries, errors.Wrapf(err, "failed to open working dir %q", currentDirErrorString())
+// readDir reads a folder as typed by the user, so it may be empty for the working dir or start with a '~'.
+func readDir(dir string) ([]os.DirEntry, error) {
+	path := dir
+	if rest, inHome := strings.CutPrefix(dir, "~/"); inHome {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to find home dir")
+		}
+		path = filepath.Join(home, rest)
 	}
-	entries, err = f.ReadDir(0)
-	if err != nil {
-		return entries, errors.Wrapf(err, "failed to get entries %q", currentDirErrorString())
+	if path == "" {
+		path = "."
 	}
-	err = f.Close()
-	if err != nil {
-		return entries, errors.Wrapf(err, "failed to close working dir %q", currentDirErrorString())
-	}
-	return entries, nil
-}
-
-func currentDirErrorString() string {
-	dir, err := os.Getwd()
-	if err == nil {
-		return dir
-	} else {
-		return "unknown dir: err(" + err.Error() + ")"
-	}
-}
-
-func returnFlagSetNames(cur string, flags *tabflags.FlagSet, files, alreadySet []string) []string {
-	includeDebug := strings.HasPrefix(cur, "-d")
-	names := flags.GetNames(includeDebug, alreadySet)
-	return filterByPrefix(slices.Concat(names, files), cur)
-}
-
-func flagsAndSubcommands(cmds []Command, flags []string) []string {
-	subCommandNames := sliceutils.Map(cmds, func(s Command) string { return s.Cmd })
-	return slices.Concat(subCommandNames, removeByPrefix(flags, "-debug"))
-}
-
-func flagsAndSubcommandsWithPrefix(index int, _COMP_LINE []string, cmds []Command, flags []string) []string {
-	prefix := _COMP_LINE[index]
-	includeDebug := strings.HasPrefix(prefix, "-d")
-	subCommandNames := sliceutils.Map(cmds, func(s Command) string { return s.Cmd })
-	if !includeDebug {
-		flags = removeByPrefix(flags, "-debug")
-	}
-	toSearch := slices.Concat(subCommandNames, flags)
-	return filterByPrefix(toSearch, prefix)
+	entries, err := os.ReadDir(path)
+	return entries, errors.Wrapf(err, "failed to read dir %q", path)
 }
 
 func filterByPrefix(options []string, prefix string) []string {
 	return sliceutils.Filter(options, func(s string) bool { return strings.HasPrefix(s, prefix) })
 }
 
-func removeByPrefix(options []string, prefix string) []string {
-	return sliceutils.Filter(options, func(s string) bool { return !strings.HasPrefix(s, prefix) })
+// commandLine is what the user has typed before the cursor, excluding the program name.
+type commandLine struct {
+	// current is the word being completed, it's empty if the cursor is after a space.
+	current string
+	// previous are the complete words before [commandLine.current].
+	previous []string
+	// replaceFrom is the index into [commandLine.current] from which bash will replace the text, anything
+	// before this index must not be part of the suggestions.
+	replaceFrom int
 }
 
-func getFlag(fs *flag.FlagSet) []string {
-	var result []string
-	fs.VisitAll(func(f *flag.Flag) {
-		result = append(result, "-"+f.Name)
-	})
-	return result
-}
-
-// parseCOMP relies on the assumption that the input from the arguments to this function has been formed by
-// cmd/tab_completion/acci-ping, which is placed in the /etc/bash_completion.d/acci-ping or whatever shell the
-// user is using.
-func parseCOMP(args []string) (_COMP_CWORD string, _COMP_LINE []string, _COMP_WORDS []string) {
-	state := 0
-	prev := 0
-	// Do a single linear search, each new [AutoCompleteString] will be separating each of the normal
-	// arguments.
-	for i, arg := range args {
-		if arg == AutoCompleteString && state == 0 {
-			_COMP_CWORD = args[prev:i][0]
-			state = 1
-			prev = i
-		}
-		if arg == AutoCompleteString && state == 1 {
-			_COMP_WORDS = args[prev:i]
-			state = 2
-		}
-		if arg == AutoCompleteString && state == 2 {
-			_COMP_LINE = args[i+1:]
-			if len(_COMP_LINE) == 1 {
-				_COMP_LINE = strings.Split(_COMP_LINE[0], " ")
+// parseLine splits [line] into words in the way a shell does, removing quotes and backslashes. Bash itself
+// further splits words by [wordBreaks] (e.g. '=' and ':') but only when choosing which text to replace.
+func parseLine(line, wordBreaks string) commandLine {
+	var words []string
+	var word strings.Builder
+	var quote rune
+	inWord, escaped := false, false
+	replaceFrom := 0
+	for _, r := range line {
+		isSpace := r == ' ' || r == '\t' || r == '\n'
+		switch {
+		case escaped:
+			escaped = false
+			if quote == '"' && !strings.ContainsRune("\"\\$`", r) {
+				word.WriteRune('\\')
+			}
+			word.WriteRune(r)
+		case r == '\\' && quote != '\'':
+			escaped, inWord = true, true
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote != 0:
+			word.WriteRune(r)
+		case r == '"' || r == '\'':
+			quote, inWord = r, true
+			replaceFrom = word.Len()
+		case isSpace:
+			if inWord {
+				words = append(words, word.String())
+			}
+			word.Reset()
+			inWord, replaceFrom = false, 0
+		default:
+			inWord = true
+			if r == '@' && strings.ContainsRune(wordBreaks, r) {
+				// Unlike the others, bash includes the '@' in the text to replace.
+				replaceFrom = word.Len()
+			}
+			word.WriteRune(r)
+			if r != '@' && strings.ContainsRune(wordBreaks, r) {
+				replaceFrom = word.Len()
 			}
 		}
 	}
-	return _COMP_CWORD, _COMP_LINE, _COMP_WORDS
+	if len(words) > 0 {
+		words = words[1:] // the program name
+	}
+	return commandLine{previous: words, current: word.String(), replaceFrom: replaceFrom}
 }
 
-func tabExit(results []string) {
-	fmt.Fprint(os.Stdout, strings.Join(results, " "))
+// tabExit prints the format expected by cmd/tab_completion/acci-ping, the first line is "filenames" if bash
+// should treat the suggestions as files (escaping spaces and adding a slash to folders). Then every
+// suggestion is on its own line.
+func tabExit(result suggestions, line commandLine) {
+	kind := "words"
+	if len(result.files) > 0 {
+		kind = "filenames"
+	}
+	fmt.Fprintln(os.Stdout, kind)
+	for _, s := range slices.Concat(result.names, result.files) {
+		fmt.Fprintln(os.Stdout, s[line.replaceFrom:])
+	}
 	exit.Success()
 }
+
 func tabExitFailure(err error) {
 	slog.Error("tabExitFailure", "err", err)
-	tabExit([]string{})
+	exit.Success()
 }
 
 func makeLogFile() (toDefer func()) {
-	f, err := os.Create("/home/lexer747/repos/acci-ping/testing.log")
+	f, err := os.CreateTemp("", "acci-ping-tab-completion-*.log")
 	check.NoErr(err, "could not create Log file")
 	h := slog.NewTextHandler(f, &slog.HandlerOptions{
 		Level: slog.LevelDebug,

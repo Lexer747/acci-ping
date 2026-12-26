@@ -10,7 +10,7 @@ ROOT=$(git rev-parse --show-toplevel)
 
 # 10.9.0.2 always replies, while another program is constantly being told that 10.7.0.1 is unreachable.
 output=$("${relative}/../router-namespace.sh" \
-	bash -c '"$0" ping -url 10.7.0.1 -n 20 > /dev/null & other=$!; "$0" ping -url 10.9.0.2 -n 4; kill $other' \
+	bash -c '"$0" ping -url 10.7.0.1 -pings-per-minute 1200 -n 0 > /dev/null & other=$!; "$0" ping -url 10.9.0.2 -pings-per-minute 1200 -n 4; kill $other' \
 	"$ROOT/out/linux/amd64/acci-ping-linux-amd64") || { code=$?; echo "$output"; exit $code; }
 echo "$output"
 

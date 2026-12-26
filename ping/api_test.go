@@ -17,6 +17,9 @@ import (
 	"github.com/Lexer747/acci-ping/utils/env"
 	"github.com/Lexer747/acci-ping/utils/errors"
 	"github.com/Lexer747/acci-ping/utils/th"
+	"golang.org/x/net/icmp"
+	"golang.org/x/net/ipv4"
+	"golang.org/x/net/ipv6"
 	"gotest.tools/v3/assert"
 )
 
@@ -105,6 +108,100 @@ func TestInternalErrIsDropped(t *testing.T) {
 	assert.Equal(t, ping.InternalError, result.Data.DropReason)
 	assert.Equal(t, "Internal Error", result.Data.DropReason.String())
 	assert.Check(t, result.Data.Timestamp.Equal(timestamp))
+}
+
+func TestCheckReply(t *testing.T) {
+	t.Parallel()
+	t.Run("IPv4 good",
+		CheckReplyTest{
+			Seq:      7,
+			Reply:    icmp.Message{Type: ipv4.ICMPTypeEchoReply, Body: &icmp.Echo{Seq: 7}},
+			Expected: ping.NotDropped,
+		}.RunIPv4,
+	)
+	t.Run("IPv4 wrong sequence number",
+		CheckReplyTest{
+			Seq:      7,
+			Reply:    icmp.Message{Type: ipv4.ICMPTypeEchoReply, Body: &icmp.Echo{Seq: 8}},
+			Expected: ping.BadResponse,
+		}.RunIPv4,
+	)
+	t.Run("IPv4 host unreachable",
+		CheckReplyTest{
+			Seq:      7,
+			Reply:    icmp.Message{Type: ipv4.ICMPTypeDestinationUnreachable, Code: 1, Body: &icmp.DstUnreach{}},
+			Expected: ping.DestinationUnreachable,
+		}.RunIPv4,
+	)
+	t.Run("IPv4 time exceeded",
+		CheckReplyTest{
+			Seq:      7,
+			Reply:    icmp.Message{Type: ipv4.ICMPTypeTimeExceeded, Body: &icmp.TimeExceeded{}},
+			Expected: ping.TimeExceeded,
+		}.RunIPv4,
+	)
+	t.Run("IPv4 unexpected message",
+		CheckReplyTest{
+			Seq:           7,
+			Reply:         icmp.Message{Type: ipv4.ICMPTypeParameterProblem, Body: &icmp.ParamProb{}},
+			ExpectedError: "unexpected ICMP message",
+		}.RunIPv4,
+	)
+	t.Run("IPv6 good",
+		CheckReplyTest{
+			Seq:      7,
+			Reply:    icmp.Message{Type: ipv6.ICMPTypeEchoReply, Body: &icmp.Echo{Seq: 7}},
+			Expected: ping.NotDropped,
+		}.RunIPv6,
+	)
+	t.Run("IPv6 address unreachable",
+		CheckReplyTest{
+			Seq:      7,
+			Reply:    icmp.Message{Type: ipv6.ICMPTypeDestinationUnreachable, Code: 3, Body: &icmp.DstUnreach{}},
+			Expected: ping.DestinationUnreachable,
+		}.RunIPv6,
+	)
+	t.Run("IPv6 time exceeded",
+		CheckReplyTest{
+			Seq:      7,
+			Reply:    icmp.Message{Type: ipv6.ICMPTypeTimeExceeded, Body: &icmp.TimeExceeded{}},
+			Expected: ping.TimeExceeded,
+		}.RunIPv6,
+	)
+}
+
+type CheckReplyTest struct {
+	Reply         icmp.Message
+	ExpectedError string
+	Seq           uint16
+	Expected      ping.Dropped
+}
+
+func (test CheckReplyTest) RunIPv4(t *testing.T) {
+	t.Parallel()
+	test.run(t, ipv4.ICMPTypeEchoReply)
+}
+
+func (test CheckReplyTest) RunIPv6(t *testing.T) {
+	t.Parallel()
+	test.run(t, ipv6.ICMPTypeEchoReply)
+}
+
+func (test CheckReplyTest) run(t *testing.T, echoReply icmp.Type) {
+	t.Helper()
+	// Round trip the reply so that we test the body types which the parser really gives us.
+	raw, err := test.Reply.Marshal(nil)
+	assert.NilError(t, err)
+	received, err := icmp.ParseMessage(echoReply.Protocol(), raw)
+	assert.NilError(t, err)
+
+	reason, err := ping.CheckReply(received, echoReply, test.Seq)
+	if test.ExpectedError != "" {
+		assert.ErrorContains(t, err, test.ExpectedError)
+		return
+	}
+	assert.NilError(t, err)
+	assert.Equal(t, test.Expected, reason)
 }
 
 func TestUint16Wrapping(t *testing.T) {

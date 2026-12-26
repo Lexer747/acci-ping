@@ -1,6 +1,6 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2024-2025 Lexer747
+// Copyright 2024-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -16,6 +16,10 @@ func (d Dropped) String() string {
 		return "DNS Query Failed"
 	case InternalError:
 		return "Internal Error"
+	case DestinationUnreachable:
+		return "Destination Unreachable"
+	case TimeExceeded:
+		return "TTL Exceeded"
 	case TestDrop:
 		return "Testing A Dropped Packet :)"
 

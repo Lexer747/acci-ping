@@ -242,6 +242,11 @@ const (
 	// InternalError means the ping couldn't be sent or its reply couldn't be read, see
 	// [PingResults.InternalErr] for the cause.
 	InternalError
+	// DestinationUnreachable means a node along the way told us that the ping couldn't be delivered.
+	DestinationUnreachable
+	// TimeExceeded means a router along the way discarded the ping because its TTL (hop limit) ran out, this
+	// is usually a routing loop. Not to be confused with [Timeout] where we never heard anything back.
+	TimeExceeded
 )
 const (
 	TestDrop Dropped = 0xfe

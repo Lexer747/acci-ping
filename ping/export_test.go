@@ -7,6 +7,7 @@
 package ping
 
 var InternalErr = internalErr
+var CheckReply = checkReply
 var NewRate = newRate
 var ChangeRate = (*rate).change
 var AddRateTo = (*rate).addTo

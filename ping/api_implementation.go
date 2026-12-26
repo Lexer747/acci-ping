@@ -159,16 +159,34 @@ func (p *Ping) pingOnce(
 		err = errors.Wrapf(err, "couldn't parse raw packet from %q, %+v", p.currentURL, received)
 		return internalErr(selected.ip, timestamp, err)
 	}
-	body, ok := received.Body.(*icmp.Echo)
-	if !ok {
-		return internalErr(selected.ip, timestamp, errors.Errorf("couldn't parse body from %q, %+v", p.currentURL, received))
-	}
 	// Clear the buffer for next packet
 	defer bytes.Clear(buffer, n)
-	if body.Seq == int(seq) && received.Type == p.echoReply {
+	reason, err := checkReply(received, p.echoReply, seq)
+	switch {
+	case err != nil:
+		return internalErr(selected.ip, timestamp, errors.Wrapf(err, "bad reply from %q", p.currentURL))
+	case reason != NotDropped:
+		return packetLoss(selected.ip, timestamp, reason)
+	default:
 		return goodPacket(selected.ip, duration, timestamp)
-	} else {
-		return packetLoss(selected.ip, timestamp, BadResponse)
+	}
+}
+
+// checkReply determines if the message is the reply to the echo request with the given sequence number,
+// returning [NotDropped] if so. An error is returned for messages we don't know how to interpret.
+func checkReply(received *icmp.Message, echoReply icmp.Type, seq uint16) (Dropped, error) {
+	switch body := received.Body.(type) {
+	case *icmp.Echo:
+		if body.Seq == int(seq) && received.Type == echoReply {
+			return NotDropped, nil
+		}
+		return BadResponse, nil
+	case *icmp.DstUnreach:
+		return DestinationUnreachable, nil
+	case *icmp.TimeExceeded:
+		return TimeExceeded, nil
+	default:
+		return NotDropped, errors.Errorf("unexpected ICMP message %+v", received)
 	}
 }
 

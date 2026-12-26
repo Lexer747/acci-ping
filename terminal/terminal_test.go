@@ -164,3 +164,41 @@ func TestTerminalFallbackListener(t *testing.T) {
 	<-m2
 	assert.Equal(t, 'c', lastRune)
 }
+
+func TestParseBackgroundColour(t *testing.T) {
+	t.Parallel()
+	t.Run("Two digits",
+		BackgroundColourTest{
+			Response: ansi.OSC + "11;rgb:12/ab/ff\x07",
+			R:        0x1212, G: 0xabab, B: 0xffff,
+		}.Run)
+	t.Run("With alpha",
+		BackgroundColourTest{
+			Response: ansi.OSC + "11;rgba:1234/abcd/ffff/8000\x1b\\",
+			R:        0x1234, G: 0xabcd, B: 0xffff,
+		}.Run)
+	t.Run("Mixed digits and empty alpha",
+		BackgroundColourTest{
+			Response: ansi.OSC + "11;rgba:0/0/abcd/\x07",
+			R:        0, G: 0, B: 0xabcd,
+		}.Run)
+}
+
+type BackgroundColourTest struct {
+	Response string
+	R, G, B  int
+}
+
+func (tc BackgroundColourTest) Run(t *testing.T) {
+	t.Parallel()
+	p := &terminal.Parser{
+		Ctx:          t.Context(),
+		ToStreamFrom: strings.NewReader(tc.Response),
+		Buffer:       make([]byte, len(tc.Response)),
+	}
+	colour, err := terminal.ParseBackgroundColour(p)
+	assert.NilError(t, err)
+	assert.Equal(t, tc.R, colour.R)
+	assert.Equal(t, tc.G, colour.G)
+	assert.Equal(t, tc.B, colour.B)
+}

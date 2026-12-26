@@ -10,7 +10,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"strconv"
 	"strings"
 	"time"
 
@@ -21,11 +20,10 @@ import (
 	"golang.org/x/term"
 )
 
-// Expected response of the form `\e]11;COLOR\a`, where COLOR == `rgb:RRRR/GGGG/BBBB` and `R`, `G`, and `B`
-// are hex digits. (typically scaled up from the internal 24-bit representation), padding is because we use
-// this to allocate a correctly sized buffer and we want some extra room incase we get more text than
+// Longest expected response, see [parseBackgroundColour] for all the supported forms. The padding is because we
+// use this to allocate a correctly sized buffer and we want some extra room incase we get more text than
 // expected.
-var expectedBGOutput = []byte(ansi.OSC + "11;rgb:RRRR/GGGG/BBBB<-----padding---->")
+var expectedBGOutput = []byte(ansi.OSC + "11;rgba:RRRR/GGGG/BBBB/AAAA<-----padding---->")
 
 // tryGetBackgroundColour uses a somewhat standard xterm [ctlseqs] control sequences. To get the back ground
 // colour of the terminal. In this case it's collapsed to a single luminance value through the [themes]
@@ -61,7 +59,7 @@ func (t *Terminal) tryGetBackgroundColour() bool {
 	// the parser helper will encapsulate the reads for us, we can't use an [io.ReadAll] because from testing
 	// terminals don't return EOF at the end of the query (normally a null byte) so we need to do the reads
 	// ourself.
-	p := parser{
+	p := &parser{
 		Ctx:          ctx,
 		Buffer:       make([]byte, len(expectedBGOutput)),
 		ToStreamFrom: t.stdout,
@@ -79,58 +77,29 @@ func (t *Terminal) tryGetBackgroundColour() bool {
 
 	// Since we are doing the read asynchronously and it may fail we get the results of the parsing from this
 	// channel instead of synchronously.
-	type rgb struct {
-		red, green, blue int
-	}
-	result := make(chan rgb)
+	result := make(chan rgb, 1)
 
 	crash.Go(func() {
-		// TODO also support rgb:RR/GG/BB responses
-		// TODO also support rgba:RRRR/GGGG/BBBB/AAAA responses
-		// TODO also support rgba:0/0/BBBB/ responses (right now we parse 4 fixed digits)
-
-		// For now it's good enough to hard code only one valid parsing response.
 		defer close(result)
-		err := p.Consume([]byte("\x1b]11;rgb:"))
+		colour, err := p.parseBackgroundColour()
 		if err != nil {
 			fail(err)
 			return
 		}
-		red, err := p.ParseHex(4)
-		if err != nil {
-			fail(err)
-			return
-		}
-		err = p.Consume([]byte("/"))
-		if err != nil {
-			fail(err)
-			return
-		}
-		green, err := p.ParseHex(4)
-		if err != nil {
-			fail(err)
-			return
-		}
-		err = p.Consume([]byte("/"))
-		if err != nil {
-			fail(err)
-			return
-		}
-		blue, err := p.ParseHex(4)
-		if err != nil {
-			fail(err)
-			return
-		}
-		slog.Info("background colour query done", "r", red, "g", green, "b", blue)
-		result <- rgb{red: red, green: green, blue: blue}
+		slog.Info("background colour query done", "r", colour.R, "g", colour.G, "b", colour.B)
+		result <- colour
 	})
 
 	// Now finally conclude this saga by waiting on the timeout signal or the valid result from the terminal.
 	select {
 	case <-ctx.Done():
 		fail(errors.Errorf("Timeout"))
-	case res := <-result:
-		t.backgroundColour = themes.ParseRGB_48bit(res.red, res.green, res.blue)
+	case res, ok := <-result:
+		if !ok {
+			// Parsing failed, which has already been logged.
+			return false
+		}
+		t.backgroundColour = themes.ParseRGB_48bit(res.R, res.G, res.B)
 		return true
 	}
 	return false
@@ -145,7 +114,6 @@ type parser struct {
 	Ctx          context.Context
 	ToStreamFrom io.Reader
 	Buffer       []byte
-	bufferSlice  []byte
 	parserHead   int
 	pointer      int
 }
@@ -158,31 +126,36 @@ func (p *parser) Consume(bytes []byte) error {
 			return err
 		}
 		if next != toConsume {
-			return errors.Errorf("Failed to consume %s, got %s instead", string(next), string(toConsume))
+			return errors.Errorf("Failed to consume %q, got %q instead", toConsume, next)
 		}
 	}
 	return nil
 }
 
-// ParseHex consume n bytes and then parses the resulting string in base 16 and returns it. Will return an
-// error if the parse failed or underlying stream read failed.
-func (p *parser) ParseHex(numBytes int) (int, error) {
+// hexDigits consumes up to [limit] hex digits, returning them and the first byte which isn't a hex digit (which
+// is also consumed). Errors if there are more than [limit] digits or the underlying stream read failed.
+func (p *parser) hexDigits(limit int) (string, byte, error) {
 	var b strings.Builder
-	for range numBytes {
+	for {
 		next, err := p.next()
 		if err != nil {
-			return -1, err
+			return "", 0, err
+		}
+		isHex := (next >= '0' && next <= '9') || (next >= 'a' && next <= 'f') || (next >= 'A' && next <= 'F')
+		if !isHex {
+			return b.String(), next, nil
+		}
+		if b.Len() == limit {
+			return "", 0, errors.Errorf("Too many hex digits, wanted at most %d", limit)
 		}
 		b.WriteByte(next)
 	}
-	i, err := strconv.ParseInt(b.String(), 16, 64)
-	return int(i), err
 }
 
 // next is the streaming API for the internal usage of the parser, it yields exactly one byte at a time and
 // cannot be peeked.
 func (p *parser) next() (byte, error) {
-	if p.pointer <= p.parserHead {
+	for p.pointer <= p.parserHead {
 		err := p.waitForMore()
 		if err != nil {
 			return 0, err
@@ -197,22 +170,20 @@ func (p *parser) next() (byte, error) {
 }
 
 // since we are treating the underlying reader as "stream" this function does the actual non-stream like
-// reading from the [io.Reader] and stores the chunk read into the parser buffer and stores the offset.
+// reading from the [io.Reader] and stores the chunk read into the parser buffer, it must only be
+// called once the previous chunk is fully consumed because that chunk is overwritten.
 func (p *parser) waitForMore() error {
 	select {
 	case <-p.Ctx.Done():
 		return errors.Errorf("closed")
 	default:
 	}
-	if p.bufferSlice == nil {
-		p.bufferSlice = p.Buffer[:]
-	}
-	n, err := p.ToStreamFrom.Read(p.bufferSlice)
-	p.bufferSlice = p.bufferSlice[:n]
+	n, err := p.ToStreamFrom.Read(p.Buffer)
+	p.parserHead = 0
+	p.pointer = n
 	if err != nil {
 		// We treat EoF as an actual error
 		return err
 	}
-	p.pointer += n
 	return nil
 }

@@ -29,6 +29,7 @@ type Ping struct {
 	rate       *rate
 	currentURL string
 	addrType   addressType
+	protocol   int
 	timeout    time.Duration
 	id         uint16
 }
@@ -63,26 +64,14 @@ func (p *Ping) LastIP() string {
 
 // OneShot returns the time take for a ping to be replied too, or error if something went wrong.
 func (p *Ping) OneShot(url string) (time.Duration, error) {
-	// first we need to start listening this determines the underlying socket type we use and therefore
-	// determine which DNS queries are valid so we need to do this first.
+	dnsTimeout, cancel := context.WithTimeoutCause(context.Background(), time.Second, pingTimeout{Duration: 100 * time.Millisecond})
+	defer cancel()
 
-	// Create a listener for the IP we will use
-	closer, err := p.startListening(url)
+	selectedIP, closer, err := p.resolveOnce(dnsTimeout, url)
 	if err != nil {
 		return 0, err
 	}
 	defer closer()
-
-	dnsTimeout, cancel := context.WithTimeoutCause(context.Background(), time.Second, pingTimeout{Duration: 100 * time.Millisecond})
-	defer cancel()
-
-	// Now find the IP address we will actually ping to
-	err = p.addresses._DNSQuery(dnsTimeout, url, p.addrType)
-	if err != nil {
-		return 0, err
-	}
-	// Don't handle this [!ok] case in OneShot
-	selectedIP, _ := p.addresses.Get()
 
 	raw, err := p.makeOutgoingPacket(1)
 	if err != nil {
@@ -104,7 +93,7 @@ func (p *Ping) OneShot(url string) (time.Duration, error) {
 	if err != nil {
 		return duration, errors.Wrapf(err, "couldn't read packet from %q", url)
 	}
-	received, err := icmp.ParseMessage(protocolICMP, buffer[:n])
+	received, err := icmp.ParseMessage(p.protocol, buffer[:n])
 	if err != nil {
 		return duration, errors.Wrapf(err, "couldn't parse raw packet from %q, %+v", url, received)
 	}
@@ -157,29 +146,65 @@ func (p *Ping) CreateFlexibleChannel(
 	initialRate PingsPerMinute,
 	channelSize int,
 ) (<-chan PingResults, chan<- Speed, error) {
-	// Create a listener for the IP we will use
-	closer, err := p.startListening(url)
+	p.timeout = ReplyTimeout
+	p.rate = newRate(initialRate)
+
+	closer, err := p.resolveAndListen(ctx, url)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	p.timeout = ReplyTimeout
-	p.rate = newRate(initialRate)
 	initialRateLimit := p.rate.ticker()
-
-	dnsTimeout, cancel := context.WithTimeout(ctx, p.timeout)
-	defer cancel()
-	// Block the main thread to init this for the first time (most consumers will want to have a
-	// [queryCache.GetLastIP] value as soon as this method returns), if we get an error let the main loop do
-	// the retying.
-	p.addresses.m.Lock()
-	_ = p.addresses._DNSQuery(dnsTimeout, url, p.addrType)
-	p.addresses.m.Unlock()
 
 	client := make(chan PingResults, channelSize)
 	speedChannel := make(chan Speed, channelSize)
 	p.startChannel(ctx, client, closer, url, initialRateLimit, speedChannel)
 	return client, speedChannel, nil
+}
+
+// resolveOnce finds an IP address for the url and creates a listener suitable for that address, without any
+// retrying.
+func (p *Ping) resolveOnce(ctx context.Context, url string) (selected *addr, closer func(), err error) {
+	proof := p.addresses.Lock()
+	defer p.addresses.Unlock(proof)
+
+	// First find the IP addresses we could ping, this determines which underlying socket types are usable so
+	// we need to do this before listening.
+	err = p.addresses._DNSQuery(ctx, proof, url)
+	if err != nil {
+		return nil, nil, err
+	}
+	closer, err = p.startListening(url, p.addresses.ipsLockFree(proof))
+	if err != nil {
+		return nil, nil, err
+	}
+	p.addresses.socketedLockFree(proof, p.addrType)
+	// The addresses are all fresh, so this [!ok] case can't happen
+	selected, _ = p.addresses.getLockFree(proof)
+	return selected, closer, nil
+}
+
+// resolveAndListen blocks the main thread to init the addresses for the first time (most consumers will want
+// to have a [queryCache.GetLastIP] value as soon as [Ping.CreateFlexibleChannel] returns), then creates a
+// listener suitable for those addresses. If DNS fails this isn't an error, the main loop does the retrying.
+func (p *Ping) resolveAndListen(ctx context.Context, url string) (closer func(), err error) {
+	dnsTimeout, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+
+	proof := p.addresses.Lock()
+	defer p.addresses.Unlock(proof)
+	dnsErr := p.addresses._DNSQuery(dnsTimeout, proof, url)
+	if dnsErr != nil {
+		// Leave the cache empty so that the main loop will retry, and listen on any socket for now.
+		p.addresses.clearLockFree(proof)
+	}
+	closer, err = p.startListening(url, p.addresses.ipsLockFree(proof))
+	if err != nil {
+		return nil, err
+	}
+	if dnsErr == nil {
+		p.addresses.socketedLockFree(proof, p.addrType)
+	}
+	return closer, nil
 }
 
 type PingResults struct {

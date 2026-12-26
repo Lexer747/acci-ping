@@ -1,6 +1,6 @@
 // Use of this source code is governed by a GPL-2 license that can be found in the LICENSE file.
 //
-// Copyright 2024-2025 Lexer747
+// Copyright 2024-2026 Lexer747
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -9,6 +9,7 @@ package ping_test
 import (
 	"cmp"
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -63,6 +64,33 @@ func TestMultiplePings(t *testing.T) {
 		assert.Assert(t, cmp.Compare(result.Data.Duration, time.Millisecond) > 0)
 	}
 	cancelFunc()
+}
+
+func TestOneShot_ipv6_loopback(t *testing.T) {
+	ipv6EnvGuard(t)
+	t.Parallel()
+	p := ping.NewPing()
+	duration, err := p.OneShot("::1")
+	assert.NilError(t, err)
+	assert.Assert(t, duration > 0)
+}
+
+func TestChannel_ipv6_loopback(t *testing.T) {
+	ipv6EnvGuard(t)
+	t.Parallel()
+	p := ping.NewPing()
+	ctx, cancelFunc := context.WithCancel(t.Context())
+	defer cancelFunc()
+	const testSize = 5
+	channel, err := p.CreateChannel(ctx, "::1", ping.AsFastAsPossible(), testSize)
+	assert.NilError(t, err)
+	assert.Equal(t, "::1", p.LastIP())
+	for range testSize {
+		result := <-channel
+		assert.NilError(t, result.InternalErr)
+		assert.Check(t, !result.Data.Dropped(), result.Data.String())
+		assert.Check(t, result.IP.Equal(net.IPv6loopback), result.IP.String())
+	}
 }
 
 func TestUint16Wrapping(t *testing.T) {
@@ -129,4 +157,16 @@ func networkingEnvGuard(t *testing.T) {
 	if !env.SHOULD_TEST_NETWORK() {
 		t.Skip("SHOULD_TEST_NETWORK disabled")
 	}
+}
+
+// ipv6EnvGuard skips if networking tests are disabled or this machine has no IPv6 loopback (common in
+// containers).
+func ipv6EnvGuard(t *testing.T) {
+	t.Helper()
+	networkingEnvGuard(t)
+	conn, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 unavailable: %s", err)
+	}
+	conn.Close()
 }

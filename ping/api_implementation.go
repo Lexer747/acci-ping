@@ -10,6 +10,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,6 +86,9 @@ func (p *Ping) startChannel(
 	crash.Go(run)
 }
 
+// TODO the zero value of [PingDataPoint.DropReason] is [NotDropped], and nothing outside this package reads
+// [PingResults.InternalErr], so consumers (e.g. the graph) will treat these errors as a good packet with a
+// duration of 0. Either this needs its own [Dropped] reason or consumers need to check for the error.
 func internalErr(IP net.IP, Timestamp time.Time, err error) PingResults {
 	return PingResults{
 		Data:        PingDataPoint{Timestamp: Timestamp},
@@ -143,7 +147,7 @@ func (p *Ping) pingOnce(
 	} else if err != nil {
 		return internalErr(selected.ip, timestamp, errors.Wrapf(err, "couldn't read packet from %q", p.currentURL))
 	}
-	received, err := icmp.ParseMessage(protocolICMP, buffer[:n])
+	received, err := icmp.ParseMessage(p.protocol, buffer[:n])
 	if err != nil {
 		err = errors.Wrapf(err, "couldn't parse raw packet from %q, %+v", p.currentURL, received)
 		return internalErr(selected.ip, timestamp, err)
@@ -226,8 +230,10 @@ func (p *Ping) writeEcho(selectedIP *addr, raw []byte) error {
 	return nil
 }
 
-func (p *Ping) startListening(url string) (closer func(), err error) {
-	p.connect, p.addrType, err = p.evalListeningOptions()
+// startListening opens a socket which is able to reach at least one of [ips], if [ips] is empty then any
+// socket type is used.
+func (p *Ping) startListening(url string, ips []net.IP) (closer func(), err error) {
+	p.connect, p.addrType, err = p.evalListeningOptions(ips)
 	p.currentURL = url
 	if err != nil {
 		return nil, errors.Wrapf(err, "couldn't listen")
@@ -243,9 +249,11 @@ func (p *Ping) startListening(url string) (closer func(), err error) {
 func (p *Ping) determineEchoType() {
 	switch p.addrType {
 	case _IP4, _UDP4:
+		p.protocol = protocolICMP
 		p.echoType = ipv4.ICMPTypeEcho
 		p.echoReply = ipv4.ICMPTypeEchoReply
 	case _IP6, _UDP6:
+		p.protocol = protocolIPv6ICMP
 		p.echoType = ipv6.ICMPTypeEchoRequest
 		p.echoReply = ipv6.ICMPTypeEchoReply
 	case _UNRESOLVED:
@@ -255,18 +263,22 @@ func (p *Ping) determineEchoType() {
 	}
 }
 
-func (p *Ping) evalListeningOptions() (*icmp.PacketConn, addressType, error) {
+func (p *Ping) evalListeningOptions(ips []net.IP) (*icmp.PacketConn, addressType, error) {
 	errs := []error{}
 	for _, listenCfg := range listenList {
+		if len(ips) > 0 && !slices.ContainsFunc(ips, listenCfg.supports) {
+			continue
+		}
 		conn, err := icmp.ListenPacket(listenCfg.network, listenCfg.address)
 		if conn != nil && err == nil {
 			return conn, listenCfg.addressType, nil
 		}
+		errs = append(errs, errors.Wrapf(err, "%s %s", listenCfg.network, listenCfg.address))
 	}
 	strs := sliceutils.Map(errs, func(e error) string {
-		return e.Error() + "\n"
+		return "- " + e.Error()
 	})
-	return nil, 0, errors.New("couldn't listen for ping packets:\n" + strings.Join(strs, "- "))
+	return nil, 0, errors.New("couldn't listen for ping packets:\n" + strings.Join(strs, "\n"))
 }
 
 var ipv4ListenAddr = net.IPv4zero
@@ -278,11 +290,8 @@ var listenList = []listenerConfig{
 	{network: "ip4:1", address: ipv4ListenAddr.String(), addressType: _IP4},
 	{network: "ip6:ipv6-icmp", address: ipv6ListenAddr.String(), addressType: _IP6},
 
-	// TODO add and support:
-	//	- ip4:icmp
-	//	- ip6:58
-	//	- udp4 + custom addr
-	//	- udp6 + custom addr
+	// TODO support a user supplied source address (instead of the zero address), to pick which interface to
+	// ping from.
 }
 
 type listenerConfig struct {
@@ -304,3 +313,17 @@ const (
 	_IP6  addressType = 3
 	_UDP6 addressType = 4
 )
+
+// supports returns true if a socket of this type can send packets to the given IP.
+func (at addressType) supports(ip net.IP) bool {
+	switch at {
+	case _IP4, _UDP4:
+		return isIpv4(ip)
+	case _IP6, _UDP6:
+		return isIpv6(ip)
+	case _UNRESOLVED:
+		return true
+	default:
+		panic("unknown socket type (exhaustive:enforce)")
+	}
+}

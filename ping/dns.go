@@ -18,6 +18,8 @@ import (
 
 	"github.com/Lexer747/acci-ping/utils/check"
 	"github.com/Lexer747/acci-ping/utils/errors"
+	"github.com/Lexer747/acci-ping/utils/sliceutils"
+	"github.com/Lexer747/acci-ping/utils/syncutils"
 )
 
 // queryCache provides an interface for Ping to consume in which we respect the wishes of the servers we are
@@ -32,10 +34,25 @@ type queryCache struct {
 	maxDrops uint
 }
 
+type queryCacheLock struct{}
+
+// queryCacheLockFree is a compile time proof that the lock of a [queryCache] was acquired, every method which
+// doesn't lock for itself requires one. See [syncutils.LockGuard].
+type queryCacheLockFree *syncutils.LockGuard[queryCacheLock]
+
+func (q *queryCache) Lock() queryCacheLockFree {
+	q.m.Lock()
+	return syncutils.New[queryCacheLock](q.m)
+}
+
+func (q *queryCache) Unlock(proof queryCacheLockFree) {
+	q.m.Unlock()
+}
+
 // GetLastIP will return the last IP address this cache used, formatted according to [net.IP.String].
 func (q *queryCache) GetLastIP() string {
-	q.m.Lock()
-	defer q.m.Unlock()
+	proof := q.Lock()
+	defer q.Unlock(proof)
 	if len(q.store) > 0 {
 		return q.store[q.index].addr.String()
 	}
@@ -45,16 +62,16 @@ func (q *queryCache) GetLastIP() string {
 // Get will return an IP for use which is not considered stale and true. If the cache is exhausted an all IPs
 // are stale then it will return nil and false.
 func (q *queryCache) Get() (*addr, bool) {
-	q.m.Lock()
-	defer q.m.Unlock()
-	return q.getLockFree()
+	proof := q.Lock()
+	defer q.Unlock(proof)
+	return q.getLockFree(proof)
 }
 
 // Dropped tells this cache that the passed IP dropped a packet. Once enough drops have occurred for a given
 // IP in the cache then the cache will consider that IP stale. Panic's if the IP isn't in the cache.
 func (q *queryCache) Dropped(addr *addr) {
-	q.m.Lock()
-	defer q.m.Unlock()
+	proof := q.Lock()
+	defer q.Unlock(proof)
 	// We could keep the cache sorted and use binary searches, but for now we consider this a cold path and so
 	// do not optimise for it.
 	index := slices.IndexFunc(q.store, func(q queryCacheItem) bool {
@@ -72,41 +89,39 @@ func (q *queryCache) Dropped(addr *addr) {
 	}
 }
 
-func (q *queryCache) reset() {
+// setLockFree replaces all the addresses in the cache.
+func (q *queryCache) setLockFree(proof queryCacheLockFree, store []queryCacheItem) {
+	// reset the index, the length may have changed
 	q.index = 0
+	q.store = store
 }
 
-func (q *queryCache) socketedLockFree(addrType addressType) {
+// clearLockFree empties the cache, so that the next [queryCache.getLockFree] will report no IPs.
+func (q *queryCache) clearLockFree(proof queryCacheLockFree) {
+	q.setLockFree(proof, nil)
+}
+
+// socketedLockFree narrows the cache to only the addresses which can be reached by the socket type we're
+// listening with. The caller must have picked [addrType] based on [queryCache.ipsLockFree], see
+// [Ping.startListening], so at least one address will always remain.
+func (q *queryCache) socketedLockFree(proof queryCacheLockFree, addrType addressType) {
 	check.Check(addrType != _UNRESOLVED, "cannot socket query cache to _UNRESOLVED")
 
 	results := make([]queryCacheItem, 0, len(q.store))
 	for _, item := range q.store {
-		switch addrType {
-		case _IP4, _UDP4:
-			if isIpv4(item.addr.ip) {
-				results = append(results, queryCacheItem{addr: New(addrType, item.addr.ip)})
-			}
-		case _IP6, _UDP6:
-			if isIpv6(item.addr.ip) {
-				results = append(results, queryCacheItem{addr: New(addrType, item.addr.ip)})
-			}
-		case _UNRESOLVED:
-			// already handled above
-		default:
-			panic("unknown socket type (exhaustive:enforce)")
+		if addrType.supports(item.addr.ip) {
+			results = append(results, queryCacheItem{addr: New(addrType, item.addr.ip)})
 		}
 	}
-	// What I mean by this is that currently [Ping.evalListeningOptions] is greedy and just picks the first
-	// network type which it can succeeded at listening too, instead it should be informed by what IPs are
-	// returned. E.g. we can listen to [_UDP4] and [_UDP6], since the listen succeeds we pick [_UDP4], if the
-	// DNSQuery resolves to an IPv6 address which are pigeon holed to an incorrect configuration due to this
-	// panic here:
-	check.Check(len(results) > 0, "TODO evalListeningOptions should work with socketed"+
-		"\nMore accurately determining what network configuration we operate under")
-	q.store = results
+	check.Check(len(results) > 0, "listening socket type doesn't support any of the resolved addresses")
+	q.setLockFree(proof, results)
 }
 
-func (q *queryCache) getLockFree() (*addr, bool) {
+func (q *queryCache) ipsLockFree(proof queryCacheLockFree) []net.IP {
+	return sliceutils.Map(q.store, func(item queryCacheItem) net.IP { return item.addr.ip })
+}
+
+func (q *queryCache) getLockFree(proof queryCacheLockFree) (*addr, bool) {
 	if len(q.store) == 0 {
 		// store is empty
 		return nil, false
@@ -119,7 +134,7 @@ func (q *queryCache) getLockFree() (*addr, bool) {
 			return r.addr, true
 		}
 		// this index was stale, advance the internal index.
-		q.advance()
+		q.advanceLockFree(proof)
 		// exit the loop if we went back to the start
 		if q.index == start {
 			break
@@ -129,7 +144,7 @@ func (q *queryCache) getLockFree() (*addr, bool) {
 	return nil, false
 }
 
-func (q *queryCache) advance() {
+func (q *queryCache) advanceLockFree(proof queryCacheLockFree) {
 	q.index = (q.index + 1) % len(q.store)
 }
 
@@ -141,7 +156,8 @@ type queryCacheItem struct {
 
 func (qci queryCacheItem) String() string {
 	var b strings.Builder
-	b.WriteString("[" + qci.addr.String())
+	b.WriteString("[")
+	b.WriteString(qci.addr.String())
 	if qci.stale {
 		b.WriteString(", stale")
 	} else {
@@ -156,9 +172,10 @@ func (qci queryCacheItem) String() string {
 // consider that address too un-reliable, services may rotate their addresses in which case this cache will
 // clear itself of these now defunct addresses. If maxDrops is 0, then only a single dropped packet will mean
 // the address is considered stale.
-func (q *queryCache) _DNSQuery(ctx context.Context, url string, addrType addressType) error {
+//
+// The addresses are [_UNRESOLVED] until [queryCache.socketedLockFree] is called.
+func (q *queryCache) _DNSQuery(ctx context.Context, proof queryCacheLockFree, url string) error {
 	resolver := &net.Resolver{}
-	// This doesn't need a lock because it should only be called by things already holding the lock
 	ips, err := resolver.LookupIP(ctx, "ip", url)
 	if err != nil {
 		return errors.Wrapf(err, "couldn't get IP for %q (DNS failure)", url)
@@ -167,30 +184,12 @@ func (q *queryCache) _DNSQuery(ctx context.Context, url string, addrType address
 		return errors.Errorf("Couldn't resolve %q to any address. Network down? (DNS failure)", url)
 	}
 
-	// Only use IPs which are of the socket type we're actually operating under. If unresolved we forward all IPs as successful.
-	results := make([]queryCacheItem, 0, len(ips))
-	for _, ip := range ips {
-		switch addrType {
-		case _IP4, _UDP4:
-			if isIpv4(ip) {
-				results = append(results, queryCacheItem{addr: New(addrType, ip)})
-			}
-		case _IP6, _UDP6:
-			if isIpv6(ip) {
-				results = append(results, queryCacheItem{addr: New(addrType, ip)})
-			}
-		case _UNRESOLVED:
-			results = append(results, queryCacheItem{addr: New(addrType, ip)})
-		default:
-			panic("unknown socket type (exhaustive:enforce)")
-		}
-	}
-	if len(results) == 0 {
-		return errors.Errorf("Couldn't resolve %q to a valid IP address (DNS failure)", url)
-	}
-	// reset the index, the length has changed
-	q.reset()
-	q.store = results
+	// We forward all IPs, which of these are usable is only known once we have a socket, see
+	// [queryCache.socketedLockFree].
+	results := sliceutils.Map(ips, func(ip net.IP) queryCacheItem {
+		return queryCacheItem{addr: New(_UNRESOLVED, ip)}
+	})
+	q.setLockFree(proof, results)
 	return nil
 }
 
@@ -202,10 +201,10 @@ func (p *Ping) dnsRetry(
 	rateLimit *time.Ticker,
 	closer func(),
 ) (*addr, func()) {
-	p.addresses.m.Lock()
-	defer p.addresses.m.Unlock()
+	proof := p.addresses.Lock()
+	defer p.addresses.Unlock(proof)
 	// fast path, just get the ip from the cache if it exists
-	if ip, ok := p.addresses.getLockFree(); ok {
+	if ip, ok := p.addresses.getLockFree(proof); ok {
 		return ip, nil
 	}
 
@@ -227,14 +226,14 @@ HARD_RETRY:
 		// https://github.com/golang/go/issues/36848
 		dnsTimeout, cancel := context.WithTimeoutCause(ctx, timeoutErr.Duration, timeoutErr)
 		defer cancel()
-		err = p.addresses._DNSQuery(dnsTimeout, url, _UNRESOLVED)
+		err = p.addresses._DNSQuery(dnsTimeout, proof, url)
 		if err != nil {
 			client <- p.rate.addTo(packetLoss(nil, timestamp, DNSFailure))
 			if rateLimit != nil {
 				<-rateLimit.C
 			}
 			timestamp = time.Now()
-			clear(p.addresses.store)
+			p.addresses.clearLockFree(proof)
 		} else {
 			break
 		}
@@ -252,24 +251,32 @@ HARD_RETRY:
 	// client issue.
 	closer()
 	for {
-		newCloser, err = p.startListening(url)
+		newCloser, err = p.startListening(url, p.addresses.ipsLockFree(proof))
 		if err == nil {
-			p.addresses.socketedLockFree(p.addrType)
+			p.addresses.socketedLockFree(proof, p.addrType)
 			break
 		}
 		// Now is a sane point in the function to determine if the parent wants us to stop spinning our
 		// hamster wheel trying to find a packet. Overly checking this value is wasteful and unhelpful, we
 		// expect the ratelimited loop to do that the majority of the time.
-		err := ctx.Err()
-		if err != nil {
+		if ctx.Err() != nil {
 			return nil, nil
 		}
+		// Report the failure and respect the rate limit, otherwise a host which can never listen for these
+		// addresses (e.g. IPv6 is disabled) would silently spin on DNS queries.
+		result := packetLoss(nil, timestamp, DNSFailure)
+		result.InternalErr = err
+		client <- p.rate.addTo(result)
+		if rateLimit != nil {
+			<-rateLimit.C
+		}
+		timestamp = time.Now()
 		goto HARD_RETRY
 	}
 
-	ip, ok := p.addresses.getLockFree()
+	ip, ok := p.addresses.getLockFree(proof)
 	if !ok {
-		clear(p.addresses.store)
+		p.addresses.clearLockFree(proof)
 		goto HARD_RETRY // Avoid recursion, if we made it here either we have a fresh restart the entire address pool is exhausted
 	}
 	slog.Debug("dns hard retry exit", "url", url, "ip", ip)

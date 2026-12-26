@@ -20,16 +20,19 @@ import (
 type Config struct {
 	*tabflags.FlagSet
 
-	url   *string
-	count *int
+	url            *string
+	count          *int
+	pingsPerMinute *float64
 }
 
 func GetFlags() *Config {
 	f := flag.NewFlagSet("", flag.ContinueOnError)
 	tf := tabflags.NewAutoCompleteFlagSet(f, tabflags.Nothing, "")
 	ret := &Config{
-		url:     tf.String("url", "www.google.com", "the url to target for ping testing", tabflags.AutoComplete{}),
-		count:   tf.Int("n", 4, "the number of packets to send. 0 or smaller means continuous running."),
+		url:   tf.String("url", "www.google.com", "the url to target for ping testing", tabflags.AutoComplete{}),
+		count: tf.Int("n", 4, "the number of packets to send. 0 or smaller means continuous running."),
+		pingsPerMinute: tf.Float64("pings-per-minute", 45.0,
+			"sets the target `speed` in pings per minute. 0 means as fast as possible."),
 		FlagSet: tf,
 	}
 	return ret
@@ -40,7 +43,7 @@ func RunPing(c *Config) {
 	check.Check(c.Parsed(), "flags not parsed")
 	p := ping.NewPing()
 	ctx, cancelFunc := context.WithCancel(context.Background())
-	channel, err := p.CreateChannel(ctx, *c.url, ping.NewPingsPerMinute(45), 0)
+	channel, err := p.CreateChannel(ctx, *c.url, ping.NewPingsPerMinute(*c.pingsPerMinute), 0)
 	exit.OnErrorMsg(err, "Couldn't start ping channel")
 	if *c.count <= 0 {
 		defer cancelFunc()

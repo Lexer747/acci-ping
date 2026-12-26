@@ -46,9 +46,8 @@ func NewPing() *Ping {
 	// This is probably overkill, but we do expose this number to the public internet so might as-well use
 	// this over math/rand. This is often to be recommended to be set as `pid` since this will allow more than
 	// one client to work on the same machine. However pids can be larger than a u16 (see PID_MAX_LIMIT) which
-	// means this doesn't hold due to overflow, furthermore this client isn't actually implemented to check
-	// the return values, according to RFC the message body should be copied from the request into the
-	// response payload, therefore it is our responsibility to match packets.
+	// means this doesn't hold due to overflow. It is our responsibility to match replies to our requests, see
+	// [checkReply].
 	b := [2]byte{}
 	_, _ = rand.Read(b[:]) // Read from rand never returns an error
 	seed := binary.LittleEndian.Uint16(b[:])
@@ -73,7 +72,8 @@ func (p *Ping) OneShot(url string) (time.Duration, error) {
 	}
 	defer closer()
 
-	raw, err := p.makeOutgoingPacket(1)
+	const seq = 1
+	raw, err := p.makeOutgoingPacket(seq)
 	if err != nil {
 		return 0, errors.Wrapf(err, "couldn't create outgoing %q packet", url)
 	}
@@ -88,21 +88,14 @@ func (p *Ping) OneShot(url string) (time.Duration, error) {
 	// Now wait for the result
 	p.timeout = time.Second
 	buffer := make([]byte, 255)
-	n, err := p.pingRead(context.Background(), begin.Add(p.timeout), buffer)
-	duration := time.Since(begin)
+	duration, reason, err := p.awaitReply(context.Background(), begin, seq, buffer)
 	if err != nil {
-		return duration, errors.Wrapf(err, "couldn't read packet from %q", url)
+		return duration, errors.Wrapf(err, "couldn't get a reply from %q", url)
 	}
-	received, err := icmp.ParseMessage(p.protocol, buffer[:n])
-	if err != nil {
-		return duration, errors.Wrapf(err, "couldn't parse raw packet from %q, %+v", url, received)
+	if reason != NotDropped {
+		return duration, errors.Errorf("Didn't receive a good message back from %q, reason: %s", url, reason)
 	}
-	switch received.Type {
-	case p.echoReply:
-		return duration, nil
-	default:
-		return duration, errors.Errorf("Didn't receive a good message back from %q, got Code: %d", url, received.Code)
-	}
+	return duration, nil
 }
 
 // CreateChannel returns a channel of asynchronous ping results at the frequency of at most [rate], it may be
@@ -238,10 +231,17 @@ const (
 	NotDropped Dropped = iota
 	Timeout
 	DNSFailure
+	// BadResponse is no longer reported, but exists in older files. Messages which don't match our ping are now
+	// ignored.
 	BadResponse
 	// InternalError means the ping couldn't be sent or its reply couldn't be read, see
 	// [PingResults.InternalErr] for the cause.
 	InternalError
+	// DestinationUnreachable means a node along the way told us that the ping couldn't be delivered.
+	DestinationUnreachable
+	// TimeExceeded means a router along the way discarded the ping because its TTL (hop limit) ran out, this
+	// is usually a routing loop. Not to be confused with [Timeout] where we never heard anything back.
+	TimeExceeded
 )
 const (
 	TestDrop Dropped = 0xfe

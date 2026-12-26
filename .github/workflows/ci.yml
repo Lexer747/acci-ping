@@ -38,6 +38,8 @@ jobs:
       run: $GITHUB_WORKSPACE/tools/sub-command-test.sh
 
   test-macos:
+    # Only runs on main, these runners can be queued for a long time which would hold up every PR.
+    if: github.event_name == 'push'
     # Only the standard runners are free for public repos, the "-large" and "-xlarge" ones are always billed.
     runs-on: macos-latest
     steps:

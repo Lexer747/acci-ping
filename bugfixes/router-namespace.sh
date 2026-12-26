@@ -33,7 +33,7 @@ unshare --net sleep 60 &
 router=$!
 trap 'kill $router 2> /dev/null' EXIT
 for _ in {1..100}; do
-	[[ $(readlink "/proc/$router/ns/net") != $(readlink /proc/self/ns/net) ]] && break
+	[[ $(readlink "/proc/$router/ns/net") != "$(readlink /proc/self/ns/net)" ]] && break
 	sleep 0.05
 done
 
